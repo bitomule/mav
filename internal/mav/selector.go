@@ -88,7 +88,7 @@ func flowConditionFromSelector(selector Selector) FlowCondition {
 		Value: selector.Value, ValueContains: selector.ValueContains, Role: selector.Role,
 		Enabled: selector.Enabled, Selected: selector.Selected, Focused: selector.Focused,
 		Visible: selector.Visible, Index: selector.Index, Bounds: selector.Bounds,
-		Near: selector.Near, ParentOf: selector.ParentOf, Find: selector.Find,
+		Near: selector.Near, ParentOf: selector.ParentOf, Inside: selector.Inside, Find: selector.Find,
 	}
 }
 
@@ -99,7 +99,7 @@ func (c FlowCondition) Selector() Selector {
 		Value: c.Value, ValueContains: c.ValueContains, Role: c.Role,
 		Enabled: c.Enabled, Selected: c.Selected, Focused: c.Focused,
 		Visible: c.Visible, Index: c.Index, Bounds: c.Bounds,
-		Near: c.Near, ParentOf: c.ParentOf, Find: c.Find,
+		Near: c.Near, ParentOf: c.ParentOf, Inside: c.Inside, Find: c.Find,
 	}
 }
 
@@ -123,6 +123,9 @@ type Selector struct {
 	Bounds         string        `yaml:"bounds,omitempty" json:"bounds,omitempty"`
 	Near           *NearSelector `yaml:"near,omitempty" json:"near,omitempty"`
 	ParentOf       *Selector     `yaml:"parentOf,omitempty" json:"parentOf,omitempty"`
+	// Inside matches elements that have an ancestor satisfying the nested
+	// selector: the complement of ParentOf.
+	Inside *Selector `yaml:"inside,omitempty" json:"inside,omitempty"`
 	// Find describes the wanted element in the caller's own words, and it is
 	// the one predicate no code can evaluate: it is resolved by asking a
 	// model, down the same ladder `mav ui find` uses. Every other field here
@@ -144,7 +147,7 @@ func (s Selector) IsZero() bool {
 		s.TextStartsWith == "" && s.TextRegex == "" && s.Value == "" &&
 		s.ValueContains == "" && s.Role == "" && s.Enabled == nil &&
 		s.Selected == nil && s.Focused == nil && s.Visible == nil &&
-		s.Index == nil && s.Bounds == "" && s.Near == nil && s.ParentOf == nil &&
+		s.Index == nil && s.Bounds == "" && s.Near == nil && s.ParentOf == nil && s.Inside == nil &&
 		s.Find == ""
 }
 
@@ -191,6 +194,11 @@ func (s Selector) Validate() error {
 			return fmt.Errorf("selector_parent_missing")
 		}
 		if err := s.ParentOf.Validate(); err != nil {
+			return err
+		}
+	}
+	if s.Inside != nil {
+		if err := validateInsideSelector(*s.Inside); err != nil {
 			return err
 		}
 	}
@@ -276,6 +284,9 @@ func matchesElement(elements []Element, index int, el Element, selector Selector
 		return false
 	}
 	if selector.ParentOf != nil && !elementParentOf(elements, index, *selector.ParentOf) {
+		return false
+	}
+	if selector.Inside != nil && !elementInside(elements, index, *selector.Inside) {
 		return false
 	}
 	return true
