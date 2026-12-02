@@ -158,8 +158,9 @@ func lintFlowStep(index int, step FlowStep, cfg Config) []flowLintIssue {
 		}
 	}
 	if (step.Action == "wait" || step.Action == "when" || step.Action == "whileNotVisible") &&
-		step.Params["id"] == "" && step.Params["text"] == "" && step.Params["value"] == "" && step.Where.IsZero() && len(step.Any) == 0 {
-		add("error", "wait_target_missing", "wait-like steps require id, text, value, or any")
+		step.Params["id"] == "" && step.Params["text"] == "" && step.Params["value"] == "" && step.Where.IsZero() && len(step.Any) == 0 &&
+		!(step.Action == "when" && len(step.Compare) > 0) {
+		add("error", "wait_target_missing", "wait-like steps require id, text, value, or any (a when step may use equals or notEquals instead)")
 	}
 	return issues
 }

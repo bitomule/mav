@@ -40,7 +40,10 @@ type FlowStep struct {
 	Not       *FlowCondition
 	Points    []FlowPathPoint
 	Do        []FlowStep
-	Env       map[string]string
+	// Compare holds the value comparisons (`equals`, `notEquals`) of a `when`
+	// step, checked against what earlier steps bound rather than the screen.
+	Compare []FlowComparison
+	Env     map[string]string
 	// Text is the declared source of what a type step types, when it is not a
 	// literal. Inputs is the flow's declaration, carried onto the step so the
 	// executor can resolve one without being handed the whole flow.
@@ -326,6 +329,9 @@ func parseFlowStepNode(node yaml.Node) (FlowStep, error) {
 	if loopNode, ok := mappingValue(node, "whileNotVisible"); ok {
 		return parseLoopFlowStepNode(node, loopNode)
 	}
+	if repeatNode, ok := mappingValue(node, "repeat"); ok {
+		return parseRepeatFlowStepNode(node, repeatNode)
+	}
 	if len(node.Content) != 2 {
 		return FlowStep{}, fmt.Errorf("step_action_missing")
 	}
@@ -577,6 +583,8 @@ type flowWhenPayload struct {
 	Timeout      string          `yaml:"timeout"`
 	PreferDriver string          `yaml:"prefer-driver"`
 	Any          []FlowCondition `yaml:"any"`
+	Equals       []string        `yaml:"equals"`
+	NotEquals    []string        `yaml:"notEquals"`
 }
 
 func parseWhenFlowStepNode(node yaml.Node, whenNode *yaml.Node) (FlowStep, error) {
@@ -602,7 +610,11 @@ func parseWhenFlowStepNode(node yaml.Node, whenNode *yaml.Node) (FlowStep, error
 	putParam(params, "text", condition.Text)
 	putParam(params, "id", condition.ID)
 	putParam(params, "value", condition.Value)
-	if len(params) == 0 && len(payload.Any) == 0 {
+	compare, err := flowComparisonsFromPayload(payload.Equals, payload.NotEquals)
+	if err != nil {
+		return FlowStep{}, err
+	}
+	if len(params) == 0 && len(payload.Any) == 0 && len(compare) == 0 {
 		return FlowStep{}, fmt.Errorf("when_condition_missing")
 	}
 	putParam(params, "prefer-driver", payload.PreferDriver)
@@ -620,7 +632,7 @@ func parseWhenFlowStepNode(node yaml.Node, whenNode *yaml.Node) (FlowStep, error
 		}
 		steps = append(steps, step)
 	}
-	return FlowStep{Action: "when", Params: params, Any: payload.Any, Do: steps}, nil
+	return FlowStep{Action: "when", Params: params, Any: payload.Any, Compare: compare, Do: steps}, nil
 }
 
 func parseLoopFlowStepNode(node yaml.Node, loopNode *yaml.Node) (FlowStep, error) {
@@ -855,7 +867,7 @@ func validateFlowCondition(condition FlowCondition) error {
 
 func isSupportedFlowAction(action string) bool {
 	switch action {
-	case "automation", "open", "goal", "when", "whileNotVisible", "go", "tree", "tap", "type", "erase", "hideKeyboard", "swipe", "longPress", "pinch", "rotate", "twoFingerPan", "actions",
+	case "automation", "open", "goal", "when", "whileNotVisible", "repeat", "go", "tree", "tap", "type", "erase", "hideKeyboard", "swipe", "longPress", "pinch", "rotate", "twoFingerPan", "actions",
 		"doubleTap", "drag", "dragPath", "toggle", "press",
 		"app.list", "app.kill", "openURL", "location.set", "location.reset", "clipboard.copy", "clipboard.read",
 		"sim.appearance", "sim.statusbar.set", "sim.statusbar.clear", "sim.language.set", "sim.hinge", "sim.heal",
@@ -916,6 +928,11 @@ func expandFlowStepEnv(step FlowStep, baseDir string, env map[string]string, sta
 		}
 		step.Not = &condition
 	}
+	compare, err := expandFlowComparisonsEnv(step.Compare, env)
+	if err != nil {
+		return FlowStep{}, err
+	}
+	step.Compare = compare
 	if step.After != nil && step.After.Wait != nil {
 		wait, err := expandFlowWaitEnv(*step.After.Wait, env)
 		if err != nil {

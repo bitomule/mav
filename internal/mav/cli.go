@@ -6027,6 +6027,9 @@ func substituteExecBindingsInStepFields(step FlowStep, bindings flowExecBindings
 		}
 		prepared.Not = &value
 	}
+	if prepared.Compare, err = substituteExecBindingsInComparisons(step.Compare, bindings); err != nil {
+		return FlowStep{}, err
+	}
 	if includeDo {
 		if step.Do != nil {
 			prepared.Do = make([]FlowStep, len(step.Do))
@@ -6366,6 +6369,13 @@ func (c CLI) executeFlowStepBoundOnceWithOptions(ctx context.Context, opts Globa
 		}
 		return c.executeWhileNotVisibleFlowStepBoundWithOptions(ctx, opts, run, index, prepared, bindings)
 	}
+	if step.Action == "repeat" {
+		prepared, err := substituteExecBindingsInStepHeader(step, bindings)
+		if err != nil {
+			return nil, err
+		}
+		return c.executeRepeatFlowStepBoundWithOptions(ctx, opts, run, index, prepared, bindings)
+	}
 	if step.Action == "evidence.start" && flowBoolParam(step.Params, "network") {
 		args := []string{"--run", run.ID, "--network"}
 		if port := step.Params["port"]; port != "" {
@@ -6642,6 +6652,8 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 		return c.executeWhenFlowStepBoundWithOptions(ctx, opts, run, index, step, nil)
 	case "whileNotVisible":
 		return c.executeWhileNotVisibleFlowStepBoundWithOptions(ctx, opts, run, index, step, nil)
+	case "repeat":
+		return c.executeRepeatFlowStepBoundWithOptions(ctx, opts, run, index, step, nil)
 	case "tree":
 		cfg, cfgErr := c.mustLoadConfig()
 		if cfgErr != nil {
@@ -7101,7 +7113,7 @@ func (c CLI) executeWhenFlowStepBoundWithOptions(ctx context.Context, opts Globa
 	if preferErr != nil {
 		return copyParams(step.Params), preferErr
 	}
-	matched, err := c.evaluateConditionSet(ctx, step.Params, step.Any, step.All, step.Not, prefer)
+	matched, err := c.evaluateWhenCondition(ctx, step, prefer)
 	if err != nil {
 		return copyParams(step.Params), err
 	}
