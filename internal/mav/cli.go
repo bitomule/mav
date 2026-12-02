@@ -531,6 +531,7 @@ Selects a physical iOS device and switches target_kind to device.
 		return `Usage:
   mav ui tree [--prefer-driver auto|axe] [--include-system]
   mav ui find "<what you want to tap>" [--include-system]
+  mav ui web
   mav ui orientation portrait|landscape-left|landscape-right|portrait-upside-down
   mav ui tap --id ID [--verify] [--prefer-driver auto|<driver-id>]
   mav ui tap --x X --y Y
@@ -557,7 +558,9 @@ Selects a physical iOS device and switches target_kind to device.
 	case "capture":
 		return "Usage: mav capture [--name NAME] [--run RUN_ID]\n"
 	case "ui tree":
-		return "Usage: mav ui tree [--prefer-driver auto|axe] [--include-system] [--agent] [--with-frame]\n\nPrints compact screen metadata followed by bounded node lines with id, label, role, value, enabled, subrole, title, pid, focused, and frame when available. --include-system asks the system/SpringBoard tree via baguette when a system service, permission prompt, or cross-app view is in front. Simulator only.\n\n--agent emits a ranked 40-element view that puts focused + actionable elements first and drops frame to save tokens. Combine with --with-frame to keep coordinates.\n"
+		return "Usage: mav ui tree [--prefer-driver auto|axe] [--include-system] [--agent] [--with-frame] [--point X,Y]\n\nPrints compact screen metadata followed by bounded node lines with id, label, role, value, enabled, subrole, title, pid, focused, and frame when available. --include-system asks the system/SpringBoard tree via baguette when a system service, permission prompt, or cross-app view is in front. Simulator only.\n\n--agent emits a ranked 40-element view that puts focused + actionable elements first and drops frame to save tokens. Combine with --with-frame to keep coordinates.\n\n--point X,Y prints only the element under that point. It reaches into web pages and sign-in sheets, which the full tree shows only as a host view; mav ui web lists their controls.\n"
+	case "ui web":
+		return webHelp
 	case "ui find":
 		return `Usage: mav ui find "<what you want to tap>" [--include-system]
 
@@ -588,6 +591,8 @@ Refuses to consult a model when CI is set.
   mav ui tap --value VALUE
 
 Prefer accessibility ids. Use coordinates only when the tree is insufficient and a screenshot makes the target unambiguous.
+
+--text also reaches the controls of web content the tree cannot see (web views, Safari, sign-in sheets) when the tree has no match; see mav help ui web.
 `
 	case "ui type":
 		return "Usage: mav ui type TEXT | --stdin | --file PATH [--prefer-driver auto|axe]\n"
@@ -2392,6 +2397,8 @@ func (c CLI) dispatchUICommand(ctx context.Context, opts GlobalOptions, cfg Conf
 		return c.uiTree(ctx, opts, cfg, args[1:])
 	case "find":
 		return c.uiFind(ctx, opts, cfg, args[1:])
+	case "web":
+		return c.uiWeb(ctx, opts, cfg, args[1:])
 	case "orientation":
 		return c.uiOrientation(ctx, opts, cfg, args[1:])
 	case "tap":
@@ -3143,7 +3150,22 @@ func (c CLI) uiTap(ctx context.Context, opts GlobalOptions, cfg Config, args []s
 				if e := c.tapCoincidentMatches(ctx, opts, cfg, args, selector, prefer, tapErr); e != errSelectorTreeFallbackUnavailable {
 					return e
 				}
-				return c.automationFailure(tapErr)
+				// A control of a web page or sign-in sheet is not in the tree.
+				webFields, handled, webErr := c.webTapFallback(ctx, cfg, selectorTapAutomation(id, text, value), tapErr)
+				if !handled {
+					return c.automationFailure(tapErr)
+				}
+				if webFields == nil {
+					return webErr
+				}
+				for k, v := range webFields {
+					fields[k] = v
+				}
+				if verify {
+					fields["verified"] = c.verifyTapChangedSomething(ctx, cfg, before)
+				}
+				c.appendCurrentCommand(command, result)
+				return c.writeFastPathResult(ctx, cfg, args, "ui.tap", fields)
 			}
 			result = CommandResult{Stderr: tapErr.Error(), Err: tapErr}
 			// The tree is the other way to reach the same element, and it
@@ -5232,6 +5254,9 @@ func (c CLI) uiWait(ctx context.Context, opts GlobalOptions, cfg Config, args []
 				fields[key] = raw
 			}
 		}
+		for key, raw := range c.webContentFields(ctx, cfg, []string{text, value}) {
+			fields[key] = raw
+		}
 		return Fail("ui_wait_timeout", fields).Write(c.Stdout)
 	}
 	fields := map[string]string{}
@@ -6823,7 +6848,11 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 			all = append(all, flowConditionFromSelector(step.Where))
 		}
 		err := c.waitForConditionSet(ctx, step.Params, nil, all, step.Not, prefer)
-		return copyParams(step.Params), err
+		fields := copyParams(step.Params)
+		for k, v := range c.waitTimeoutWebFields(ctx, err, all, step.Not) {
+			fields[k] = v
+		}
+		return fields, err
 	case "waitUntil":
 		all := step.All
 		if !step.Where.IsZero() {

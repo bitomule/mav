@@ -653,6 +653,61 @@ If `mav ui tap --text X` fails because AXe sees `X` as a value/placeholder but
 not as a label, MAV reports `ui_tap_text_no_label_match` with `matched_value`.
 Prefer stable accessibility ids when possible.
 
+### Web content and sign-in sheets
+
+WKWebView pages, Safari, `SFSafariViewController` and the sign-in sheet of
+`ASWebAuthenticationSession` render in WebKit's own processes. The
+accessibility tree that `mav ui tree` reads shows at most their host view (an
+`SFAuthenticationView`, a scroll area): no fields, no buttons, no page text,
+while the screenshot shows all of it.
+
+With AXe 2.1.0 or newer, MAV reaches the controls of those pages through AXe's
+web refs. AXe finds each page by hit testing, lists the links, buttons and
+fields a tap would reach, and checks the element under the ref again just
+before the tap. Measured on an iPhone 17 Pro simulator with iOS 26.4 and AXe
+2.2.0, on both an ASWebAuthenticationSession sheet and an in-app WKWebView:
+
+```bash
+mav ui web                           # list the page's controls
+# ok cmd=ui.web controls=3 driver=axe ...
+# web ref=w1 role=text-field label=Username value=Username action=typeText
+# web ref=w2 role=text-field value=Password action=typeText
+# web ref=w3 role=button label="Log in" action=tap
+mav ui type ana --text Username      # taps the web field, then types
+mav ui type secret --text Password   # a field with no label goes by its value (placeholder)
+mav ui tap --text "Log in"           # ok cmd=ui.tap ... via=web web_ref=w3
+```
+
+The fallback sits behind the existing selectors. It only runs after the tree
+has no match for `--text`, so screens without web content behave exactly as
+before. Flows get it too: `tap: {text: "Log in"}` and
+`type: {where: {text: Username}, text: ana}` record `selector_via=web`. A
+label that names two web controls fails with `selector_ambiguous` and lists
+them; `--element-type Button` narrows them.
+
+What it cannot do:
+
+- Page text is not listed, only controls. `wait` and `assert` on web text
+  cannot match it. When one times out on a screen with web content, MAV adds
+  `web_controls=N` and a `next=` saying so, plus `web_match=` when the text is
+  a control's label. Check page text on the screenshot instead.
+- Web controls carry no accessibility ids, so `--id` cannot name them. A held,
+  repeated or multi-touch tap, or one bound to a selected display or process,
+  is explained but not sent through a ref.
+- AXe lists web controls on simulators only. On a physical device, and with
+  an AXe older than 2.1.0, tap by coordinates. `mav ui tree --point X,Y` names
+  the element under a point and does reach into the page:
+
+```bash
+mav ui tree --point 150,247
+# node index=1 label=Username role="text field" value=Username pid=8365 frame="{{97, 237}, {155, 21}}"
+mav ui tap --x 174 --y 247
+```
+
+With an AXe older than 2.1.0, a missed tap on a screen whose tree shows a web
+host view says `web_content=unreadable` and names the upgrade
+(`brew update && brew upgrade cameroncooke/axe/axe`).
+
 For exact syntax, ask the command:
 
 ```bash
@@ -1716,6 +1771,13 @@ mav ui tree --include-system
 
 Then refine the selector based on what shows up. Prefer accessibility ids over
 text.
+
+`fail code=elementNotFound ... web_controls=N` or `web_content=unreadable`
+
+The element is on a web page or a sign-in sheet, which the tree cannot see.
+See [Web content and sign-in sheets](#web-content-and-sign-in-sheets): list
+the page's controls with `mav ui web` and tap one by its label, or upgrade AXe
+to 2.1.0 or newer.
 
 `fail code=ui_tree_empty`
 

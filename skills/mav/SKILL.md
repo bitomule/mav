@@ -1255,6 +1255,24 @@ If `mav ui tap --text X` returns `ui_tap_text_no_label_match`, AXe found `X` as
 a value/placeholder but not as a label. Prefer a stable id or use coordinates
 only after capture inspection.
 
+Web pages and sign-in sheets (WKWebView, Safari, `SFSafariViewController`,
+`ASWebAuthenticationSession`) render out of process: `mav ui tree` shows at
+most their host view, never their fields or text. With AXe >= 2.1.0 on a
+simulator:
+
+- `mav ui web` lists the page's controls (`web ref=w1 role=text-field
+  label=Username ...`). It lists controls only, not page text.
+- `mav ui tap --text LABEL` and `mav ui type TEXT --text LABEL` fall back to
+  those controls when the tree has no match (`via=web web_ref=w3`); a field
+  with no label goes by its value (placeholder). Flow `tap: {text: ...}` and
+  `type: {where: {text: ...}, text: ...}` do the same.
+- A miss or a `wait`/`assert` timeout on such a screen carries
+  `web_controls=N` and a `next=`. Do not retry the same wait: page text is
+  not readable from the tree, so check it on the screenshot.
+- On a physical device or with an older AXe (`web_content=unreadable`), use
+  `mav ui tree --point X,Y` to name what is under a point, then tap with
+  `mav ui tap --x X --y Y`.
+
 If simulator commands fail with a hint like `requires simulator/idb access;
 rerun outside sandbox`, rerun MAV outside the sandbox instead of retrying the
 same command inside the sandbox.
