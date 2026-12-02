@@ -1959,6 +1959,15 @@ func (c CLI) open(ctx context.Context, opts GlobalOptions, args []string) error 
 			return err
 		}
 	}
+	opened, releaseClaim, claimFailure := c.claimOpenSimulator(cfg, run, hasBoundRun, args)
+	if claimFailure != nil {
+		return claimFailure.Write(c.Stdout)
+	}
+	defer func() {
+		if !*opened {
+			releaseClaim()
+		}
+	}()
 	if err := c.requireAXe2(ctx, cfg); err != nil {
 		return c.automationFailure(err)
 	}
@@ -2040,11 +2049,10 @@ func (c CLI) open(ctx context.Context, opts GlobalOptions, args []string) error 
 		fields["log_subsystem"] = probeLogSubsystem(cfg)
 		fields["log_category"] = probeLogCategory(cfg)
 	}
-	if targetKind(cfg) == drivers.KindSim && cfg.SimulatorUDID != "" && probeLogPID > 0 {
-		if err := writeSimulatorLock(cfg.SimulatorUDID, run, c.Root, probeLogPID); err == nil {
-			fields["sim_lock"] = simLockPath(cfg.SimulatorUDID)
-		}
+	if sim, ok := c.finishOpenSimulatorClaim(cfg, run, hasBoundRun, probeLogPID); ok {
+		fields["sim_lock"] = sim
 	}
+	*opened = true
 	fields["target_kind"] = targetKindLabel(targetKind(cfg))
 	if clearStateWarn != "" {
 		fields["clear_state_warn"] = clearStateWarn
@@ -5712,6 +5720,10 @@ func (c CLI) runFlow(ctx context.Context, opts GlobalOptions, args []string) err
 		return c.failTargetCommand(cfgErr)
 	}
 	bindFlowTarget(cfg, bindings)
+	defer releaseRunSimulatorLocks(run)
+	if claimErr := c.claimFlowSimulator(cfg, run, hasFlag(args[1:], "--force")); claimErr != nil {
+		return c.failFlowSimulatorClaim(ctx, run, flow.Name, claimErr, start)
+	}
 	stopTargetCommandKeepAlive := c.startTargetCommandKeepAlive(run, cfg, c.targetCommandInEffectForRun())
 	defer stopTargetCommandKeepAlive()
 	// Which steps the flow declared optional and then failed. A green run
@@ -7562,19 +7574,25 @@ func (c CLI) ensureRunWorker(run RunState) {
 }
 
 func (c CLI) cleanupFailedFlow(ctx context.Context, run RunState, fields map[string]string) {
-	c.reapAbandonedRun(ctx, run)
-	if cfg, err := LoadConfig(c.Root); err == nil {
+	// The target is resolved before the run is reaped: reaping releases the
+	// run's simulator claim, and resolving after it could point the failure
+	// screenshot at a simulator the run never drove.
+	cfg, cfgErr := LoadConfig(c.Root)
+	targetErr := cfgErr
+	if cfgErr == nil {
 		c.resolveConfigTools(&cfg)
-		// Scoped to the screenshot on purpose. A failure here is most
-		// likely the very target_command failure that failed the flow, and
-		// returning would skip GenerateReport and publishCurrentRunIfSafe
-		// below -- leaving the failure this branch exists to surface as the
-		// one that produces no evidence at all.
-		if _, err := c.resolveConfigTarget(&cfg); err == nil {
-			path := filepath.Join(run.Dir, "failure.png")
-			if result, err := c.captureScreenshot(ctx, cfg, path); err == nil && result.Err == nil {
-				fields["screenshot"] = path
-			}
+		_, targetErr = c.resolveConfigTarget(&cfg)
+	}
+	c.reapAbandonedRun(ctx, run)
+	// Scoped to the screenshot on purpose. A failure here is most likely
+	// the very target_command failure that failed the flow, and returning
+	// would skip GenerateReport and publishCurrentRunIfSafe below --
+	// leaving the failure this branch exists to surface as the one that
+	// produces no evidence at all.
+	if targetErr == nil {
+		path := filepath.Join(run.Dir, "failure.png")
+		if result, err := c.captureScreenshot(ctx, cfg, path); err == nil && result.Err == nil {
+			fields["screenshot"] = path
 		}
 	}
 	_, _ = GenerateReport(run)
@@ -8169,9 +8187,10 @@ func (c CLI) stop(ctx context.Context, opts GlobalOptions, args []string) error 
 		appendCommand(run, "mav stop "+strconv.Itoa(record.PID), CommandResult{})
 	}
 	fields := map[string]string{"run": run.ID, "stopped": strconv.Itoa(stopped), "failed": strconv.Itoa(failed)}
-	if cfg, err := LoadConfig(c.Root); err == nil && cfg.SimulatorUDID != "" {
-		removeSimulatorLock(cfg.SimulatorUDID, c.Root)
-	}
+	// Every lock this run took, however its simulator was chosen -- not
+	// only the one pinned in .mav/config.yaml, which left a target_command
+	// or booted-fallback run's lock behind.
+	releaseRunSimulatorLocks(run)
 	// Here too, not only in `network stop`: if the run dies along the way,
 	// leaving the machine pointing at a proxy that no longer exists leaves
 	// it without network.
