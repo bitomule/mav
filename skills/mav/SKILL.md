@@ -619,6 +619,19 @@ aliases for their object forms:
 - sleep: { duration: 500ms }
 ```
 
+A field that fetches suggestions on every keystroke can drop characters when the
+whole text arrives at once. `type` takes an opt-in pause between characters, as a
+flow param or as a CLI flag; each character is then sent on its own, and a value
+over 5s per character or one that is not a duration is rejected (`type_delay_invalid`):
+
+```yaml
+- type: { text: "Search text", delayPerChar: 100ms }
+```
+
+```sh
+mav ui type "Search text" --delay-per-char 100ms
+```
+
 Use `mav goal "<objective>"` for navigation and action objectives. MAV runs
 its own observe–plan–act–verify engine, independently of the driver; it never
 runs AXe's autonomous agent. Use `--mode navigation` for navigation, or the

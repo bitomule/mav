@@ -218,6 +218,7 @@ type flowStepPayload struct {
 	ToX            string          `yaml:"toX"`
 	ToY            string          `yaml:"toY"`
 	Interval       string          `yaml:"interval"`
+	DelayPerChar   string          `yaml:"delayPerChar"`
 	Count          string          `yaml:"count"`
 	Max            string          `yaml:"max"`
 	Agent          bool            `yaml:"agent"`
@@ -447,6 +448,7 @@ func parseFlowStepNode(node yaml.Node) (FlowStep, error) {
 	put("toX", payload.ToX)
 	put("toY", payload.ToY)
 	put("interval", payload.Interval)
+	put("delayPerChar", payload.DelayPerChar)
 	put("count", payload.Count)
 	put("max", payload.Max)
 	put("since", payload.Since)
@@ -809,6 +811,9 @@ func validateFlowSteps(steps []FlowStep) error {
 		}
 		if step.OnFailure.MaxAttempts < 0 || step.OnFailure.Backoff < 0 {
 			return fmt.Errorf("steps[%d].%s.onFailure: retry values must be non-negative", index, step.Action)
+		}
+		if err := validateTypeDelayParam(index, step); err != nil {
+			return err
 		}
 		if step.Text != nil {
 			if step.Action != "type" {
