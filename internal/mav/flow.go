@@ -168,6 +168,11 @@ type flowStepPayload struct {
 	All            []FlowCondition `yaml:"all"`
 	Not            *FlowCondition  `yaml:"not"`
 	Where          Selector        `yaml:"where"`
+	TextContains   string          `yaml:"textContains"`
+	TextStartsWith string          `yaml:"textStartsWith"`
+	TextRegex      string          `yaml:"textRegex"`
+	ValueContains  string          `yaml:"valueContains"`
+	Characters     string          `yaml:"characters"`
 	After          *FlowAfter      `yaml:"after"`
 	OnFailure      FailurePolicy   `yaml:"onFailure"`
 	Expected       string          `yaml:"expected"`
@@ -476,6 +481,17 @@ func parseFlowStepNode(node yaml.Node) (FlowStep, error) {
 		params["kill"] = "true"
 	}
 	put("focused", payload.Focused)
+	if action == "erase" && payload.Characters != "" {
+		if !payload.Where.IsZero() || params["id"] != "" || params["text"] != "" || params["value"] != "" {
+			return FlowStep{}, fmt.Errorf("erase_characters_selector_unsupported: tap the field first, then erase: { characters: N } deletes from the focused field")
+		}
+		step, err := eraseCharactersStep(payload.Characters)
+		if err != nil {
+			return FlowStep{}, err
+		}
+		step.OnFailure, step.After = payload.OnFailure, payload.After
+		return step, nil
+	}
 	where := payload.Where
 	if where.IsZero() {
 		if action == "type" {
@@ -486,6 +502,7 @@ func parseFlowStepNode(node yaml.Node) (FlowStep, error) {
 			where = selectorFromLegacy(params)
 		}
 	}
+	where = overlayConditionShorthands(action, where, params, payload.TextContains, payload.TextStartsWith, payload.TextRegex, payload.ValueContains)
 	if !where.IsZero() {
 		if err := where.Validate(); err != nil {
 			return FlowStep{}, err
@@ -692,6 +709,8 @@ func parseScalarFlowStep(action, value string) (FlowStep, bool) {
 	switch action {
 	case "type":
 		return FlowStep{Action: action, Params: map[string]string{"text": value}}, true
+	case "press":
+		return parsePressScalarStep(value)
 	case "delay", "sleep":
 		return FlowStep{Action: action, Params: map[string]string{"duration": strings.TrimSpace(value)}}, true
 	default:
