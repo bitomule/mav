@@ -751,6 +751,13 @@ If AXe/idb return a single empty `AXApplication` tree, MAV treats simulator
 accessibility as unavailable. It attempts a simulator reboot, app relaunch, and
 tree retry before returning `ui_tree_empty`.
 
+When the tree is empty while the screen is not blank, MAV fails with
+`ax_tree_stuck_empty` instead. The most likely cause is an XCUITest run that
+drove the simulator earlier: AXe and idb then return an empty tree for every app
+launched afterwards until the simulator reboots. `ui wait`, flow `wait` /
+`waitUntil` / `assert` steps and `mav ui tree` / `mav ui find` all report it
+instead of a bare timeout, with `next=` naming the reboot of that simulator.
+
 ## Native MAV Flows
 
 `mav run <flow.yaml>` executes a native MAV YAML flow.
@@ -1844,6 +1851,15 @@ to 2.1.0 or newer.
 
 The simulator accessibility service did not recover after MAV retried. Re-run
 `mav open` or select another simulator with `mav sim select`.
+
+`fail code=ax_tree_stuck_empty`
+
+The accessibility tree is empty although a screenshot (or baguette's system tree)
+shows content. After an XCUITest run the simulator stops exposing accessibility
+for newly launched apps; no recovery short of a reboot is known. Run the
+`xcrun simctl shutdown <udid> && xcrun simctl boot <udid>` pair from `next=`
+(only on a simulator you own), then `mav open` again. Screenshots and
+coordinate taps keep working in the meantime.
 
 `cua: no on-screen window for pid <n>`
 

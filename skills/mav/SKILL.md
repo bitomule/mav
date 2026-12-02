@@ -264,7 +264,9 @@ entirely.
    `--json`. Add `--agent` for a ranked 40-element view that puts focused and
    actionable elements first and drops frames. If the simulator accessibility service returns an empty
    `AXApplication` tree, MAV attempts recovery internally; do not work around it
-   with screenshots unless `mav ui tree` fails after recovery. Use
+   with screenshots unless `mav ui tree` fails after recovery. `ax_tree_stuck_empty`
+   means the tree is empty over a visible screen (typically after an XCUITest run
+   on that simulator): reboot that simulator as `next=` says, do not retry waits. Use
    `mav ui tree --include-system` when inspecting system UI, PHPicker,
    permission prompts, SpringBoard, or cross-app service processes; this asks
    baguette for the SpringBoard/system tree on simulator. The
