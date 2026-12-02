@@ -219,10 +219,13 @@ entirely.
    `.mav/runs/<run-id>/` and starts `logs.txt`.
    MAV captures a filtered unified log stream for MAV probes and app-process
    logs when `process_name` is configured. On physical devices, generated
-   simulator install/launch recipes use CoreDevice when the target is physical. MAV writes
-   `/tmp/mav/sim-locks/<udid>.json` for simulator runs; if another worktree owns
-   a fresh lock, pick a different simulator unless you are sure you own that run
-   and pass `--force`.
+   simulator install/launch recipes use CoreDevice when the target is physical. A run
+   claims its simulator in `/tmp/mav/sim-locks/<udid>.json` before it boots it or
+   launches anything, and releases it when it stops or fails. `code=sim_locked`
+   means another worktree's run holds it: pick a different simulator unless you
+   are sure you own that run and pass `--force`. With nothing named, MAV never
+   falls back to a booted simulator another run holds
+   (`code=booted_simulator_held`): create or boot your own and name it by UDID.
 5. **When you know what you want to tap, ask for it: `mav ui find "<your own
    words>"`.** It answers with one element or with nothing, and nothing is a
    real answer — it means read the tree yourself. Two reasons to reach for it

@@ -150,6 +150,17 @@ var AmbiguousBootedSimulator = Code{
 	Remediation: "Pick one: `mav sim select <udid>`, or set target_command in .mav/config.yaml (a pool manager such as `simpool lease`), or export MAV_TARGET_UDID=<udid> for this command alone",
 }
 
+// BootedSimulatorHeld is emitted when nothing named a target and every
+// booted simulator is held by another run (a live simulator lock). Taking
+// one anyway is how a run relaunched its app on another project's simulator
+// and locked that project out; dispatching with no UDID would reach the same
+// simulator through simctl's `booted`.
+var BootedSimulatorHeld = Code{
+	ID:          "booted_simulator_held",
+	Title:       "Every booted simulator is held by another run",
+	Remediation: "Boot or create a simulator of your own and name it: `mav sim select <udid>`, `--udid <udid>`, MAV_TARGET_UDID=<udid>, or target_command in .mav/config.yaml",
+}
+
 var FlowLintFailed = Code{
 	ID:          "flow_lint_failed",
 	Title:       "Flow lint found errors",
@@ -172,4 +183,5 @@ var Registry = map[string]Code{
 	TargetCommandEmpty.ID:            TargetCommandEmpty,
 	TargetCommandTimeoutInvalid.ID:   TargetCommandTimeoutInvalid,
 	AmbiguousBootedSimulator.ID:      AmbiguousBootedSimulator,
+	BootedSimulatorHeld.ID:           BootedSimulatorHeld,
 }

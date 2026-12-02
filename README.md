@@ -588,7 +588,11 @@ Run state:
 .mav/runs/<run-id>/crashes/
 .mav/runs/<run-id>/report.json
 .mav/runs/<run-id>/booted-simulator.json
+.mav/runs/<run-id>/simulator.json
 ```
+
+`simulator.json` records the simulator the run claimed; while the run holds
+it, the run's commands target it.
 
 `/tmp` may resolve to a macOS per-user temporary directory such as
 `/var/folders/.../T`.
@@ -1320,10 +1324,16 @@ Precedence, most to least specific:
    own they leave the choice to cases 3 to 5.
 3. `simulator_udid` pinned in `.mav/config.yaml` (`mav sim select`).
 4. `target_command`.
-5. The booted simulator -- **only when exactly one is booted**. Reached only
-   when no `target_command` is configured, or when one is configured with
-   `target_command_required: false` and it failed -- never as a silent
-   substitute for a `target_command` that was supposed to answer.
+5. The booted simulator -- **only when exactly one is booted** that no
+   other run holds. Reached only when no `target_command` is configured, or
+   when one is configured with `target_command_required: false` and it
+   failed -- never as a silent substitute for a `target_command` that was
+   supposed to answer.
+
+While a run holds its simulator, cases 4 and 5 are not asked again: every
+command of that run (`mav ui tree` included) targets the simulator the run
+claimed, so a `target_command` cache that expires mid-run cannot move the run
+to another simulator.
 
 `target_command` only fires where case 5 used to apply -- the case that used
 to mean "guess the booted simulator" -- so it never overrides an explicit
@@ -1352,6 +1362,31 @@ notice. One booted simulator is still an unambiguous answer and still works
 with no configuration at all. `mav doctor`, whose job is to diagnose rather
 than dispatch, reports the ambiguity in `target_command_warn` instead of
 failing.
+
+#### A simulator another run holds is never taken
+
+A run claims its simulator in `/tmp/mav/sim-locks/<udid>.json` (under
+`$TMPDIR`) the moment it is resolved: `mav run` before its first step, `mav
+open` before it boots the simulator or runs the launch recipe. The claim is
+taken under a file lock, so two runs racing for one free simulator cannot both
+get it, and it is released by the run that took it when the run stops, fails,
+or its lease expires, whichever way the simulator was chosen.
+
+- A simulator another project's live run holds is refused with
+  `code=sim_locked` (pass `--force` only when that run is yours).
+- The booted fallback skips simulators any other live run holds. When every
+  booted simulator is held, it refuses rather than dispatching to simctl's
+  `booted`:
+
+```
+fail code=booted_simulator_held held="AAAA-1111 (iPhone 17 Pro, run=1a2b3c4d project=other-app)" fallback=none remediation="Boot or create a simulator of your own and name it: ..."
+```
+
+Before this, `mav open` wrote the lock only after the launch recipe had built
+and relaunched the app, and `mav stop` released only a simulator pinned in
+`.mav/config.yaml`. A run from one project could take the simulator another
+project's run was building for, relaunch its own app on it, and leave it
+locked after it ended.
 
 #### Every `ok` line says where the target came from
 
