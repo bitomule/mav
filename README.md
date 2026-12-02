@@ -691,9 +691,14 @@ What it cannot do:
   cannot match it. When one times out on a screen with web content, MAV adds
   `web_controls=N` and a `next=` saying so, plus `web_match=` when the text is
   a control's label. Check page text on the screenshot instead.
-- Web controls carry no accessibility ids, so `--id` cannot name them. A held,
-  repeated or multi-touch tap, or one bound to a selected display or process,
-  is explained but not sent through a ref.
+- Web controls carry no accessibility ids, so only `--text` on its own names
+  one; a selector with `--id` or `--value` is never redirected to a web
+  control. A held, repeated, delayed or multi-touch tap, or one bound to a
+  selected display or process, is explained but not sent through a ref. A
+  miss whose input may already have been delivered is never followed by a web
+  tap.
+- `--verify` reports `verified=unavailable` on a web tap: the tree it compares
+  cannot see the page.
 - AXe lists web controls on simulators only. On a physical device, and with
   an AXe older than 2.1.0, tap by coordinates. `mav ui tree --point X,Y` names
   the element under a point and does reach into the page:

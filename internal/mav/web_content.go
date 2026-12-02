@@ -2,6 +2,7 @@ package mav
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -130,6 +131,10 @@ func webUpgradeNext(version string) string {
 // the texts the caller looked for; a web control that carries one is named.
 func (c CLI) webContentFields(ctx context.Context, cfg Config, wanted []string) map[string]string {
 	web, version, ok := c.webContentDriver(ctx, cfg)
+	return c.webContentFieldsWith(ctx, cfg, web, version, ok, wanted)
+}
+
+func (c CLI) webContentFieldsWith(ctx context.Context, cfg Config, web drivers.WebReferenceDriver, version string, ok bool, wanted []string) map[string]string {
 	if !ok {
 		if version == "" {
 			return nil
@@ -167,25 +172,32 @@ func (c CLI) webContentFields(ctx context.Context, cfg Config, wanted []string) 
 // handled is false when there is nothing to say, and the caller reports the
 // original failure unchanged. When handled, a failure line is already written
 // and okFields is nil; a tap that landed returns okFields for the caller's ok
-// line, which may still have a wait or a verification to run.
+// line, which may still have a wait to run.
 func (c CLI) webTapFallback(ctx context.Context, cfg Config, req Automation, tapErr error) (okFields map[string]string, handled bool, err error) {
 	var native *drivers.DriverError
-	if !errors.As(tapErr, &native) || native.Code != "elementNotFound" {
+	// Only a miss that provably sent nothing may be followed by other input:
+	// an elementNotFound that carries a partial or unclean receipt keeps its
+	// uncertainty and is reported as it is, never tapped again.
+	if !errors.As(tapErr, &native) || native.Code != "elementNotFound" || native.Delivery != drivers.DeliveryNotSent {
 		return nil, false, nil
 	}
 	var spec drivers.TapSpec
 	if decodeOptions(req.Options, &spec) != nil || spec.Selector.IsZero() {
 		return nil, false, nil
 	}
-	// A ref tap is one plain tap with AXe's own checks. A held, repeated or
-	// multi-touch tap, or one bound to a selected display or process, is not
-	// that, so it is only explained, never sent another way.
-	plain := spec.Selector.Text != "" && spec.Count <= 1 && spec.Touches <= 1 && spec.Duration == 0 && !spec.SemanticPress &&
+	// A ref tap is one plain tap, by label, with AXe's own checks. An id or a
+	// value names something else (AXe resolved the id, not the text), and a
+	// held, repeated, delayed, styled or multi-touch tap, or one bound to a
+	// selected display or process, is not that tap: those are explained,
+	// never sent another way.
+	byLabelOnly := spec.Selector.Text != "" && spec.Selector.ID == "" && spec.Selector.Value == ""
+	plain := byLabelOnly && spec.Count <= 1 && spec.Touches <= 1 && spec.Duration == 0 && !spec.SemanticPress &&
+		spec.TapStyle == "" && spec.PreDelayMs == 0 && spec.PostDelayMs == 0 &&
 		!contextRequested(req.Context) && !contextRequested(cfg.InputContext)
 	web, version, ok := c.webContentDriver(ctx, cfg)
 	if !ok {
-		fields := c.webContentFields(ctx, cfg, nil)
-		if fields == nil || version == "" {
+		fields := c.webContentFieldsWith(ctx, cfg, web, version, ok, nil)
+		if fields == nil {
 			return nil, false, nil
 		}
 		return nil, true, c.automationFailureWith(tapErr, c.noteTapFallback(fields))
@@ -205,12 +217,14 @@ func (c CLI) webTapFallback(ctx context.Context, cfg Config, req Automation, tap
 			"web_controls": strconv.Itoa(len(controls)),
 			"next":         "the screen shows " + webContentNoun + " that the accessibility tree cannot see; none of its controls is labelled " + strconv.Quote(spec.Selector.Text) + typedAs(spec.ElementType) + "; run `mav ui web` to list them, or tap by coordinates",
 		}
-		if spec.Selector.Text == "" {
-			fields["next"] = "the screen shows " + webContentNoun + " that the accessibility tree cannot see; its controls carry no accessibility ids, so tap one by its label (`mav ui web` lists them) or by coordinates"
-		}
-		if !plain && len(matches) > 0 {
+		if len(matches) > 0 {
 			fields["web_match"] = describeWebControls(matches)
-			fields["next"] = "the element is a control of " + webContentNoun + "; mav taps web controls with one plain tap only, so drop the hold, count, touches or selected-input options, or tap by coordinates"
+		}
+		switch {
+		case spec.Selector.ID != "" || spec.Selector.Value != "" || spec.Selector.Text == "":
+			fields["next"] = "the screen shows " + webContentNoun + " that the accessibility tree cannot see; its controls carry no accessibility ids, so only a --text selector alone names one; tap it by its label (`mav ui web` lists them) or by coordinates"
+		case len(matches) > 0:
+			fields["next"] = "the element is a control of " + webContentNoun + "; mav taps web controls with one plain tap only, so drop the hold, count, touches, delay, tap style or selected-input options, or tap by coordinates"
 		}
 		return nil, true, c.automationFailureWith(tapErr, c.noteTapFallback(fields))
 	}
@@ -229,13 +243,22 @@ func (c CLI) webTapFallback(ctx context.Context, cfg Config, req Automation, tap
 		if result.Delivery != "not_sent" {
 			delivery = drivers.DeliveryUncertain
 		}
+		if c.tapFallbackSink != nil {
+			*c.tapFallbackSink = map[string]string{"selector_via": "web", "selector_error": tapRefErr.Error()}
+		}
 		return nil, true, c.automationFailureWith(&drivers.DriverError{Driver: axe.ID, Code: "web_tap_failed", Message: tapRefErr.Error(), Delivery: delivery, Receipt: result.Receipt},
 			map[string]string{"web_ref": match.Ref})
 	}
 	if c.tapFallbackSink != nil {
 		*c.tapFallbackSink = map[string]string{"selector_via": "web"}
 	}
-	return map[string]string{"driver": axe.ID, "via": "web", "web_ref": match.Ref, "web_role": match.Role}, true, nil
+	fields := map[string]string{"driver": axe.ID, "via": "web", "web_ref": match.Ref, "web_role": match.Role}
+	if result.Receipt != nil {
+		if b, err := json.Marshal(result.Receipt); err == nil {
+			fields["receipt"] = string(b)
+		}
+	}
+	return fields, true, nil
 }
 
 // selectorTapAutomation is the typed form of a simple selector tap, for the
@@ -269,7 +292,11 @@ func conditionTexts(conditions []FlowCondition) []string {
 // waitTimeoutWebFields explains a positive wait that timed out on a screen
 // with web content. A wait for something to disappear is left alone: web
 // content cannot be what keeps it on screen.
-func (c CLI) waitTimeoutWebFields(ctx context.Context, err error, all []FlowCondition, not *FlowCondition) map[string]string {
+func (c CLI) waitTimeoutWebFields(ctx context.Context, err error, params map[string]string, all []FlowCondition, not *FlowCondition) map[string]string {
+	if len(all) == 0 && (params["text"] != "" || params["value"] != "") {
+		// The legacy form, `wait: {text: ...}`, keeps its condition in params.
+		all = []FlowCondition{{Text: params["text"], Value: params["value"]}}
+	}
 	if err == nil || err.Error() != "wait_timeout" || not != nil || len(all) == 0 {
 		return nil
 	}
@@ -291,7 +318,8 @@ func (c CLI) uiWeb(ctx context.Context, _ GlobalOptions, cfg Config, args []stri
 	web, version, ok := c.webContentDriver(ctx, cfg)
 	if !ok {
 		if version == "" {
-			return Fail("tool_missing", map[string]string{"tool": "axe", "next": "mav setup --install deps (or brew install cameroncooke/axe/axe)"}).Write(c.Stdout)
+			report := c.driverRegistry().Lookup(axe.ID).Probe(ctx, NewExecutor(c.Runner))
+			return Fail("driver_unhealthy", map[string]string{"driver": axe.ID, "detail": report.Detail, "next": report.Next}).Write(c.Stdout)
 		}
 		return Fail("web_content_unsupported", map[string]string{"axe_version": version, "next": "upgrade to AXe >= " + axe.MinimumWebVersion + " (brew update && brew upgrade cameroncooke/axe/axe), or tap by coordinates"}).Write(c.Stdout)
 	}

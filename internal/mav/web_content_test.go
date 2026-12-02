@@ -49,7 +49,7 @@ func webRunner(r *nativeTestRunner, version, tree, capture string) {
 		switch {
 		case strings.Contains(joined, " tap ") && strings.Contains(joined, " --ref "):
 			return CommandResult{Stdout: axeWebRefTapOK}, true
-		case strings.Contains(joined, " tap ") && strings.Contains(joined, " --label "):
+		case strings.Contains(joined, " tap ") && (strings.Contains(joined, " --label ") || strings.Contains(joined, " --id ")):
 			return CommandResult{Stdout: axeNotFoundTap, Code: 1, Err: errors.New("exit status 1")}, true
 		case strings.Contains(joined, " describe-ui ") && strings.Contains(joined, " --web "):
 			return CommandResult{Stdout: capture}, true
@@ -76,8 +76,9 @@ func commandsMatching(r *nativeTestRunner, parts ...string) []string {
 }
 
 func TestTapByTextReachesAControlOfASignInSheet(t *testing.T) {
-	// The typed path (a plain `mav ui tap --text`) and the driver path (what a
-	// flow tap and `--where-json` take) must both fall back.
+	// The typed path (a plain `mav ui tap --text`) and the selector path (what
+	// a flow tap and `--where-json` take, through the tap driver) must both
+	// fall back.
 	for _, args := range [][]string{
 		{"ui", "tap", "--text", "Log in"},
 		{"ui", "tap", "--where-json", `{"text":"Log in"}`, "--text", "Log in"},
@@ -214,14 +215,14 @@ func TestWaitTimeoutNamesAWebControlItCannotMatch(t *testing.T) {
 func TestFlowWaitTimeoutExplainsWebContent(t *testing.T) {
 	c, r, _, _ := nativeCLI(t, "simulator")
 	webRunner(r, "v2.2.0", webTreeWithoutPage, signInSheet)
-	fields := c.waitTimeoutWebFields(context.Background(), errors.New("wait_timeout"), []FlowCondition{{Text: "Submitted"}}, nil)
+	fields := c.waitTimeoutWebFields(context.Background(), errors.New("wait_timeout"), nil, []FlowCondition{{Text: "Submitted"}}, nil)
 	if fields["web_controls"] != "3" || !strings.Contains(fields["next"], "screenshot") {
 		t.Fatalf("a wait for page text must point at the screenshot: %v", fields)
 	}
-	if got := c.waitTimeoutWebFields(context.Background(), errors.New("wait_timeout"), []FlowCondition{{Text: "Submitted"}}, &FlowCondition{Text: "Spinner"}); got != nil {
+	if got := c.waitTimeoutWebFields(context.Background(), errors.New("wait_timeout"), nil, []FlowCondition{{Text: "Submitted"}}, &FlowCondition{Text: "Spinner"}); got != nil {
 		t.Fatalf("a wait for something to disappear is not about web content: %v", got)
 	}
-	if got := c.waitTimeoutWebFields(context.Background(), errors.New("selector_invalid"), []FlowCondition{{Text: "Submitted"}}, nil); got != nil {
+	if got := c.waitTimeoutWebFields(context.Background(), errors.New("selector_invalid"), nil, []FlowCondition{{Text: "Submitted"}}, nil); got != nil {
 		t.Fatalf("only a timeout is explained: %v", got)
 	}
 }
@@ -264,5 +265,107 @@ func TestFlowTapRecordsTheWebFallback(t *testing.T) {
 	fields, err = c.executeFlowStep(context.Background(), RunState{}, 0, FlowStep{Action: "tap", Where: Selector{Text: "Continue"}, Params: map[string]string{}})
 	if err == nil || !strings.Contains(fields["next"], "mav ui web") {
 		t.Fatalf("a flow tap that misses on a page must carry the explanation: %v %v", fields, err)
+	}
+}
+
+func TestWebFallbackNeverFollowsAnUncertainMiss(t *testing.T) {
+	for _, receipt := range []string{
+		`{"outcome":"failedNoReplay","enqueuedEventCount":2,"cleanup":"released"}`,
+		`{"outcome":"failedBeforeInput","enqueuedEventCount":0,"cleanup":"uncertain"}`,
+	} {
+		for _, args := range [][]string{
+			{"ui", "tap", "--text", "Log in"},
+			{"ui", "tap", "--where-json", `{"text":"Log in"}`, "--text", "Log in"},
+		} {
+			t.Run(receipt+args[2], func(t *testing.T) {
+				c, r, _, out := nativeCLI(t, "simulator")
+				webRunner(r, "v2.2.0", webTreeWithoutPage, signInSheet)
+				prior := r.respond
+				r.respond = func(a []string) (CommandResult, bool) {
+					joined := " " + strings.Join(a, " ") + " "
+					if strings.Contains(joined, " tap ") && strings.Contains(joined, " --label ") {
+						raw := `{"command":"tap","schema":"axe.output.command-result","schemaVersion":"1","didError":true,"error":{"code":"elementNotFound","message":"not found"},"data":{"result":` + receipt + `}}`
+						return CommandResult{Stdout: raw, Code: 1, Err: errors.New("exit 1")}, true
+					}
+					return prior(a)
+				}
+				_ = c.Run(context.Background(), args)
+				if taps := commandsMatching(r, " --ref "); len(taps) != 0 || !strings.Contains(out.String(), "retry=unsafe") {
+					t.Fatalf("a miss that may have sent input was followed by a web tap: %v\n%s", taps, out.String())
+				}
+			})
+		}
+	}
+}
+
+func TestIDSelectorIsNotRedirectedToAWebLabel(t *testing.T) {
+	c, r, _, out := nativeCLI(t, "simulator")
+	webRunner(r, "v2.2.0", webTreeWithoutPage, signInSheet)
+	_ = c.Run(context.Background(), []string{"ui", "tap", "--id", "native-only", "--text", "Log in"})
+	if taps := commandsMatching(r, " --ref "); len(taps) != 0 {
+		t.Fatalf("AXe resolved the id, so its text must not pick a web control: %v", taps)
+	}
+	if !strings.HasPrefix(out.String(), "fail code=elementNotFound") || !strings.Contains(out.String(), "web_match=w3:button") {
+		t.Fatalf("the miss must name the web control and why it was not tapped:\n%s", out.String())
+	}
+	fields, err := c.executeFlowStep(context.Background(), RunState{}, 0, FlowStep{Action: "tap", Where: Selector{ID: "native-only", Text: "Log in"}, Params: map[string]string{}})
+	if err == nil || fields["selector_via"] == "web" || len(commandsMatching(r, " --ref ")) != 0 {
+		t.Fatalf("a flow tap with an id was redirected to a web control: %v %v", fields, err)
+	}
+}
+
+func TestWebTapFailureKeepsItsDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name, reply, want string
+	}{
+		{"partial", `{"data":{"action":{"cleanup":"released","enqueuedEventCount":1,"kind":"tap","outcome":"failedNoReplay","replayed":false}},"didError":true,"error":{"code":"inputFailed","message":"lost"},"schema":"axe.output.agent-result","schemaVersion":"1"}`, "retry=unsafe"},
+		{"screen_changed", `{"data":{},"didError":true,"error":{"code":"screenChanged","message":"changed"},"schema":"axe.output.agent-result","schemaVersion":"1"}`, "delivery=notSent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, r, _, out := nativeCLI(t, "simulator")
+			webRunner(r, "v2.2.0", webTreeWithoutPage, signInSheet)
+			prior := r.respond
+			r.respond = func(a []string) (CommandResult, bool) {
+				if strings.Contains(" "+strings.Join(a, " ")+" ", " --ref ") {
+					return CommandResult{Stdout: tc.reply, Code: 1, Err: errors.New("exit 1")}, true
+				}
+				return prior(a)
+			}
+			_ = c.Run(context.Background(), []string{"ui", "tap", "--text", "Log in"})
+			got := out.String()
+			if !strings.HasPrefix(got, "fail code=web_tap_failed") || !strings.Contains(got, tc.want) || !strings.Contains(got, "web_ref=w3") {
+				t.Fatalf("a failed web tap must keep what it knows about delivery:\n%s", got)
+			}
+			if taps := commandsMatching(r, " --ref "); len(taps) != 1 {
+				t.Fatalf("a failed web tap is never retried: %v", taps)
+			}
+		})
+	}
+}
+
+func TestVerifyOnAWebTapSaysItCannotVerify(t *testing.T) {
+	c, r, _, out := nativeCLI(t, "simulator")
+	webRunner(r, "v2.2.0", webTreeWithoutPage, signInSheet)
+	_ = c.Run(context.Background(), []string{"ui", "tap", "--text", "Log in", "--verify"})
+	if got := out.String(); !strings.HasPrefix(got, "ok cmd=ui.tap") || !strings.Contains(got, "verified=unavailable") || !strings.Contains(got, "via=web") {
+		t.Fatalf("the native tree cannot verify a web tap and must not claim unchanged:\n%s", got)
+	}
+}
+
+func TestLegacyFlowWaitExplainsWebContent(t *testing.T) {
+	c, r, _, _ := nativeCLI(t, "simulator")
+	webRunner(r, "v2.2.0", webTreeWithoutPage, signInSheet)
+	fields, err := c.executeFlowStep(context.Background(), RunState{}, 0, FlowStep{Action: "wait", Params: map[string]string{"text": "Log in", "timeout": "1ms"}})
+	if err == nil || fields["web_match"] != "w3:button" || !strings.Contains(fields["next"], "mav ui tap --text") {
+		t.Fatalf("`wait: {text: ...}` on a web control must say why it timed out: %v %v", fields, err)
+	}
+}
+
+func TestUIWebWithAnUnusableAXeSaysWhy(t *testing.T) {
+	c, r, _, out := nativeCLI(t, "simulator")
+	webRunner(r, "1.7.0", webTreeWithoutPage, signInSheet)
+	_ = c.Run(context.Background(), []string{"ui", "web"})
+	if got := out.String(); !strings.HasPrefix(got, "fail ") || strings.Contains(got, "tool_missing") || !strings.Contains(got, "upgrade") {
+		t.Fatalf("an AXe below mav's minimum must name the upgrade, not an install:\n%s", got)
 	}
 }
