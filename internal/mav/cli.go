@@ -2049,10 +2049,6 @@ func (c CLI) open(ctx context.Context, opts GlobalOptions, args []string) error 
 		fields["log_subsystem"] = probeLogSubsystem(cfg)
 		fields["log_category"] = probeLogCategory(cfg)
 	}
-	if sim, ok := c.finishOpenSimulatorClaim(cfg, run, hasBoundRun, probeLogPID); ok {
-		fields["sim_lock"] = sim
-	}
-	*opened = true
 	fields["target_kind"] = targetKindLabel(targetKind(cfg))
 	if clearStateWarn != "" {
 		fields["clear_state_warn"] = clearStateWarn
@@ -2077,6 +2073,10 @@ func (c CLI) open(ctx context.Context, opts GlobalOptions, args []string) error 
 			appendFile(run.LogsPath, "mav worker fallback: "+workerErr.Error()+"\n")
 		}
 	}
+	if sim, ok := c.finishOpenSimulatorClaim(cfg, run, hasBoundRun, probeLogPID); ok {
+		fields["sim_lock"] = sim
+	}
+	*opened = true
 	fields["target"] = targetName(cfg)
 	if fields["target"] == "" {
 		fields["target"] = targetUDID(cfg)
@@ -5720,10 +5720,10 @@ func (c CLI) runFlow(ctx context.Context, opts GlobalOptions, args []string) err
 		return c.failTargetCommand(cfgErr)
 	}
 	bindFlowTarget(cfg, bindings)
-	defer releaseRunSimulatorLocks(run)
 	if claimErr := c.claimFlowSimulator(cfg, run, hasFlag(args[1:], "--force")); claimErr != nil {
 		return c.failFlowSimulatorClaim(ctx, run, flow.Name, claimErr, start)
 	}
+	defer releaseRunSimulatorLocks(run)
 	stopTargetCommandKeepAlive := c.startTargetCommandKeepAlive(run, cfg, c.targetCommandInEffectForRun())
 	defer stopTargetCommandKeepAlive()
 	// Which steps the flow declared optional and then failed. A green run

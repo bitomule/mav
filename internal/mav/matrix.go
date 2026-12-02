@@ -160,17 +160,22 @@ func (c CLI) runFlowMatrix(ctx context.Context, opts GlobalOptions, args []strin
 		if target.Kind != "simulator" {
 			continue
 		}
-		if err := writeSimulatorLock(target.UDID, base, c.Root, os.Getpid()); err != nil {
+		// Through the same guarded claim as every run, so a lock another
+		// project took after the check above is refused, not overwritten.
+		owned, err := claimSimulatorLock(target.UDID, base, c.Root, os.Getpid(), false)
+		if err != nil {
 			for _, udid := range reserved {
-				removeSimulatorLock(udid, c.Root)
+				releaseRunSimulatorLock(udid, base)
 			}
 			return Fail("matrix_lock_failed", map[string]string{"udid": target.UDID, "error": err.Error()}).Write(c.Stdout)
 		}
-		reserved = append(reserved, target.UDID)
+		if owned {
+			reserved = append(reserved, target.UDID)
+		}
 	}
 	defer func() {
 		for _, udid := range reserved {
-			removeSimulatorLock(udid, c.Root)
+			releaseRunSimulatorLock(udid, base)
 		}
 	}()
 	cfg, configErr := LoadConfig(c.Root)
