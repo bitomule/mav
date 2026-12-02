@@ -40,7 +40,11 @@ and a report without it starts with a guess.
 ## AXe 2 automation
 
 MAV requires AXe 2.0.4+ for iOS; AXe 1 is rejected with upgrade instructions.
-`mav setup --install deps` installs AXe; idb and Baguette are optional.
+`mav setup --install deps` installs AXe 2, Baguette and idb, and upgrades any of
+them below mav's floor (`upgraded=<tool>`; `setup_failed ... floor=<version>`
+when the upgrade does not reach it). `preferred_ui_driver` is obsolete: doctor
+reports `config_deprecated=preferred_ui_driver`; drivers are routed by
+capability and cost, and `--prefer-driver` picks one for a single command.
 
 Use native MAV commands for AXe 2 features: `ui key`, `keySequence`, `keyCombo`,
 `touch`, `draw`, `slider`, `gesture`, `batch`, `turn`; `settings`; `location

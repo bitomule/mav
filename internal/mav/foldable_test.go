@@ -198,31 +198,6 @@ func TestSimulatorAppNextToDeviceHubIsFlagged(t *testing.T) {
 	}
 }
 
-// Dependency setup installs the required AXe input stack without installing
-// the former idb companion or Python environment.
-func TestSetupDepsInstallsAXeWithoutIDB(t *testing.T) {
-	root := t.TempDir()
-	if err := SaveConfig(root, DefaultConfig(root)); err != nil {
-		t.Fatal(err)
-	}
-	runner := &sequenceRecordingRunner{tools: map[string]bool{"brew": true, "pipx": true, "python3.12": true}}
-	var out bytes.Buffer
-	cli := CLI{Runner: runner, Root: root, Stdout: &out, Stderr: &bytes.Buffer{}}
-	if err := cli.Run(context.Background(), []string{"setup", "--install", "deps"}); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{
-		"brew trust --tap cameroncooke/axe",
-		"brew install cameroncooke/axe/axe",
-	}
-	if strings.Join(runner.commands, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("commands:\n%s\nwant:\n%s", strings.Join(runner.commands, "\n"), strings.Join(want, "\n"))
-	}
-	if !strings.Contains(out.String(), "installed=axe") {
-		t.Fatalf("output=%q", out.String())
-	}
-}
-
 func TestTimedHingeKeepsTheDriverThatSupportsDuration(t *testing.T) {
 	root, runner := foldableRoot(t)
 	runner.tools["axe"] = true
