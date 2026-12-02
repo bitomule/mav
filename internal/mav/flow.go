@@ -232,6 +232,7 @@ type flowStepPayload struct {
 	MaxSteps          string          `yaml:"maxSteps"`
 	DismissPermission string          `yaml:"dismissPermission"`
 	Kill              bool            `yaml:"kill"`
+	Background        bool            `yaml:"background"`
 	Points            []FlowPathPoint `yaml:"points"`
 	From              *FlowCoordinate `yaml:"from"`
 	To                *FlowCoordinate `yaml:"to"`
@@ -489,6 +490,9 @@ func parseFlowStepNode(node yaml.Node) (FlowStep, error) {
 	if payload.Kill {
 		params["kill"] = "true"
 	}
+	if payload.Background {
+		params["background"] = "true"
+	}
 	put("focused", payload.Focused)
 	if action == "erase" && payload.Characters != "" {
 		if !payload.Where.IsZero() || params["id"] != "" || params["text"] != "" || params["value"] != "" {
@@ -722,6 +726,8 @@ func parseScalarFlowStep(action, value string) (FlowStep, bool) {
 		return parsePressScalarStep(value)
 	case "delay", "sleep":
 		return FlowStep{Action: action, Params: map[string]string{"duration": strings.TrimSpace(value)}}, true
+	case "exec.stop":
+		return FlowStep{Action: action, Params: map[string]string{"name": strings.TrimSpace(value)}}, true
 	default:
 		return FlowStep{}, false
 	}
@@ -864,7 +870,7 @@ func isSupportedFlowAction(action string) bool {
 		"delay", "sleep", "wait", "assert", "assertCount", "waitUntil", "scrollUntil", "capture", "extract", "verify",
 		"evidence.start", "video.start", "evidence.step", "evidence.stop", "video.stop",
 		"network.start", "network.stop", "network.status",
-		"logs", "exec", "crashes", "report":
+		"logs", "exec", "exec.stop", "crashes", "report":
 		return true
 	default:
 		return false

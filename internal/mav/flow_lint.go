@@ -146,6 +146,18 @@ func lintFlowStep(index int, step FlowStep, cfg Config) []flowLintIssue {
 		if !cfg.AllowShell {
 			add("error", "exec_requires_allow_shell", "exec steps require allow_shell: true in .mav/config.yaml")
 		}
+		if flowBoolParam(step.Params, "background") {
+			if step.Params["name"] == "" {
+				add("error", "exec_background_name_missing", "a background exec needs a name, so exec.stop can stop it")
+			}
+			if step.Params["out"] != "" {
+				add("error", "exec_out_unsupported", "a background exec has no final stdout to bind; read ${exec.NAME.stdout} instead")
+			}
+		}
+	case "exec.stop":
+		if step.Params["name"] == "" {
+			add("error", "exec_stop_name_missing", "exec.stop needs the name of the background exec to stop")
+		}
 	}
 	// A check is not something `find` can do, and the run says so too --- but
 	// a lint error is read before a flow has spent a simulator, and it is the

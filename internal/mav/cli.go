@@ -67,6 +67,11 @@ type CLI struct {
 	// never reach the step record inside `mav run`.
 	tapFallbackSink *map[string]string
 
+	// background holds the helpers a flow started with a background exec
+	// step (exec_background.go). runFlow stops whatever is left when the run
+	// ends, however it ends.
+	background *backgroundProcesses
+
 	// trees is this run's screen: the last tree read, a dirty bit, and the
 	// element a find chose and has not acted on yet. A pointer so the copies
 	// withStdout and friends make all share one, and nil - the default - is a
@@ -5769,6 +5774,8 @@ func (c CLI) runFlow(ctx context.Context, opts GlobalOptions, args []string) err
 	defer releaseRunSimulatorLocks(run)
 	stopTargetCommandKeepAlive := c.startTargetCommandKeepAlive(run, cfg, c.targetCommandInEffectForRun())
 	defer stopTargetCommandKeepAlive()
+	c, stopBackgroundProcesses := c.withBackgroundProcesses(run)
+	defer stopBackgroundProcesses()
 	// Which steps the flow declared optional and then failed. A green run
 	// that quietly did not do half of what it says is worse than a red one,
 	// so the pass line and run.json name them.
@@ -6380,6 +6387,9 @@ func (c CLI) executeFlowStepBoundOnceWithOptions(ctx context.Context, opts Globa
 	}
 	switch prepared.Action {
 	case "exec":
+		if flowBoolParam(prepared.Params, "background") {
+			return c.startBackgroundExecStep(ctx, run, index, prepared.Params, bindings)
+		}
 		if out := prepared.Params["out"]; out != "" && !validExecBindingName(out) {
 			return map[string]string{"out": out}, fmt.Errorf("exec_out_invalid")
 		}
@@ -7073,7 +7083,12 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 		err := c.withStdout(io.Discard).logs(GlobalOptions{}, args)
 		return copyParams(step.Params), outputErr(err, "logs_failed")
 	case "exec":
+		if flowBoolParam(step.Params, "background") {
+			return c.startBackgroundExecStep(ctx, run, index, step.Params, nil)
+		}
 		return c.execFlowShell(ctx, run, index, step.Params)
+	case "exec.stop":
+		return c.stopBackgroundExecStep(run, step.Params)
 	case "crashes":
 		err := c.withStdout(io.Discard).crashes(ctx, GlobalOptions{}, []string{"--run", run.ID})
 		return map[string]string{"run": run.ID}, outputErr(err, "crashes_failed")
