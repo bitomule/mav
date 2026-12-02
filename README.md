@@ -888,6 +888,58 @@ the same `env` block:
       FRESH_INSTALL: true
 ```
 
+### Running a suite of flows
+
+`mav run` also takes a folder, so CI can run every flow of a project, pick a
+subset by tag, keep going after a failure and hand the result to a test
+reporter:
+
+```sh
+mav run flows/ --include-tags smoke --exclude-tags flaky \
+  --continue-on-failure --junit build/mav-junit.xml
+```
+
+Label a flow with `tags:` at the top:
+
+```yaml
+name: checkout_with_card
+tags: [smoke, checkout]
+steps:
+  - open: {}
+```
+
+- **Which flows.** A folder contributes every `.yaml`/`.yml` below it, in path
+  order; hidden folders (`.mav`, `.git`) are skipped. Name several paths
+  (`mav run flows/login flows/extra.yaml`) to combine folders and files. Files
+  you only `include` from other flows are flows too as far as the suite can tell:
+  keep them outside the folder you run.
+- **Tags.** `--include-tags a,b` keeps flows that carry *any* of those tags;
+  `--exclude-tags c` drops flows that carry any of them, and wins over an
+  include. Both repeat and take comma-separated lists. Without `--include-tags`
+  every flow is a candidate, tagged or not. Tags are case sensitive and contain
+  no commas or spaces. Flows the filters drop are counted in `filtered=` and
+  left out of the JUnit report.
+- **Failure.** Every flow runs as its own `mav run` process with its own run
+  directory. The suite stops after the first failed flow unless
+  `--continue-on-failure` is set; flows it did not run are reported as skipped.
+  A file that does not parse as a flow is an error (tags are unreadable, so a
+  tag filter never hides it). A suite that selects no flow at all fails with
+  `suite_empty` rather than passing without having tested anything.
+- **Other flags.** `--param`, `--skip-build`, `--target` and `--jobs` apply to
+  every flow (`--param` reaches only flows that declare it, and a name no flow
+  declares is refused). Build once and pass `--skip-build` so the flows do not
+  each rebuild. `--run` is not available: a suite creates one run per flow.
+- **Output.** One compact line, `ok cmd=run suite=ID total=N passed=N failed=N
+  skipped=N ...` (or `fail code=suite_failed ...` with a non-zero exit), plus a
+  progress line per flow on stderr. `.mav/runs/<suite-id>/suite.json` lists every
+  flow with its run id.
+- **JUnit.** `--junit PATH` writes a JUnit XML report: one `<testsuite>` named
+  `mav` with a `<testcase>` per flow (`classname` is the flow's path with dots,
+  `name` its `name:`, `file` its path). A failed flow carries `<failure>` with
+  its error code and mav's output; an unparseable flow carries `<error>`; a flow
+  that was not run carries `<skipped>` with the reason. The report is written
+  even when the suite fails, so CI can always publish it.
+
 ## Evidence
 
 Evidence is explicit. Use it when a user needs proof of verification.
