@@ -29,6 +29,7 @@ The CLI and YAML flows call those interfaces, with no raw AXe passthrough.
 | Simulator listing | `sim list` | Simulator only |
 | Physical listing and readiness | `device list`, `device discover`, `device doctor` | Trust, pairing, Developer Mode and developer services required |
 | Full tree and point inspection | `ui tree`, `ui tree --point X,Y` | Supported |
+| Web content controls (AXe >= 2.1.0) | `ui web`; `ui tap --text` and `ui type --text` fall back to web refs | Simulator only |
 | Semantic and coordinate taps | `ui tap` | Supported |
 | Repeated or multi-touch tap, hold, semantic press | `ui tap --count`, `--touches`, `--duration`, `--semantic-press` | Native AXe validation applies |
 | Slider percentage and endpoint | `ui slider --id ID --percent N` or `--endpoint min|max` | Simulator only |

@@ -35,7 +35,16 @@ func (c CLI) requireAXe2(ctx context.Context, cfg Config) error {
 	return &drivers.DriverError{Driver: "axe", Code: "axe2_required", Message: report.Detail + "; " + report.Next, Delivery: drivers.DeliveryNotSent}
 }
 func (c CLI) automationFailure(err error) error {
+	return c.automationFailureWith(err, nil)
+}
+
+// automationFailureWith is automationFailure with fields that explain the
+// failure further; they never replace the native code, error or delivery.
+func (c CLI) automationFailureWith(err error, extra map[string]string) error {
 	fields := map[string]string{"error": err.Error()}
+	for k, v := range extra {
+		fields[k] = v
+	}
 	code := "automation_failed"
 	var native *drivers.DriverError
 	if errors.As(err, &native) {
@@ -453,6 +462,20 @@ func (c CLI) automationOutput(ctx context.Context, cfg Config, opts GlobalOption
 			if err == nil {
 				fallbackFields = fallback
 			}
+		}
+	}
+	if err != nil && driver == "axe" && req.Command == "tap" {
+		// A control of a web page or sign-in sheet is not in the tree.
+		okFields, handled, webErr := c.webTapFallback(ctx, cfg, req, err)
+		if handled && okFields == nil {
+			return webErr
+		}
+		if handled {
+			fields := automationFields(req, driver)
+			for k, v := range okFields {
+				fields[k] = v
+			}
+			return c.OK("ui."+req.Command, fields).Write(c.Stdout)
 		}
 	}
 	if err != nil {
