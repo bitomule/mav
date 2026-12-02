@@ -38,14 +38,7 @@ func writeSimulatorLock(udid string, run RunState, root string, pid int) error {
 		Project:   root,
 		AgentHint: "codex",
 	}
-	data, err := json.MarshalIndent(lock, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(simLockPath(udid)), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(simLockPath(udid), data, 0o644)
+	return writeSimulatorLockFile(udid, lock)
 }
 
 func readSimulatorLock(udid string) (simulatorLock, bool) {

@@ -112,43 +112,36 @@ func writeSimulatorLockFile(udid string, lock simulatorLock) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// acquireRunSimulator claims udid for run, held alive by pid.
+// claimSimulatorLock takes udid's lock for run, held alive by pid.
 //
-//   - Free, stale, or already this run's: the lock is (re)written for run.
+//   - Free, stale, or already this run's: the lock is (re)written for run,
+//     with pid as the process that keeps it alive. Re-claiming a lock the run
+//     already holds moves it to pid on purpose: the caller is about to drive
+//     the simulator, and the previous holder may be a stream it is about to
+//     restart (`mav open --no-relaunch`) or a session process a flow now
+//     takes over (`mav run --run <id>`).
 //   - Held by a live run of another project: *simulatorHeldError, unless
 //     force, in which case the lock is taken over.
 //   - Held by a live run of this same project (a matrix parent that
 //     reserved it for its children, or a manual `mav open` session the run
-//     drives alongside): left as it is and not an error. The simulator stays
-//     reserved for the project, and the run that wrote the lock is the one
-//     that releases it.
-//
-// On success the run records which simulator it bound (see
-// bindRunSimulator), so later commands of the same run target it.
-func acquireRunSimulator(udid, name, source string, run RunState, root string, pid int, force bool) error {
+//     drives alongside): left as it is, owned=false, not an error. The
+//     simulator stays reserved for the project, and the run that wrote the
+//     lock is the one that releases it.
+func claimSimulatorLock(udid string, run RunState, root string, pid int, force bool) (bool, error) {
 	if strings.TrimSpace(udid) == "" || run.ID == "" {
-		return nil
+		return false, nil
 	}
 	if pid <= 0 {
 		pid = os.Getpid()
 	}
 	owned := false
 	err := withSimulatorLockGuard(udid, func() error {
-		if lock, ok := readSimulatorLock(udid); ok && simulatorLockFresh(lock) {
-			switch {
-			case lock.RunID == run.ID:
-				// Already this run's. Keep the process that holds it
-				// alive: a `mav open --no-relaunch` re-entering a live
-				// session must not swap the session's long-lived holder
-				// for its own short-lived process.
-				owned = true
+		if lock, ok := readSimulatorLock(udid); ok && simulatorLockFresh(lock) && lock.RunID != run.ID {
+			if lock.Project == "" || root == "" || lock.Project == root {
 				return nil
-			case lock.Project != "" && root != "" && lock.Project != root:
-				if !force {
-					return &simulatorHeldError{udid: udid, lock: lock}
-				}
-			default:
-				return nil
+			}
+			if !force {
+				return &simulatorHeldError{udid: udid, lock: lock}
 			}
 		}
 		owned = true
@@ -160,6 +153,14 @@ func acquireRunSimulator(udid, name, source string, run RunState, root string, p
 			AgentHint: "codex",
 		})
 	})
+	return owned, err
+}
+
+// acquireRunSimulator is claimSimulatorLock for a run that will drive the
+// simulator: when the run owns the lock it also records which simulator it
+// bound (see bindRunSimulator), so later commands of the same run target it.
+func acquireRunSimulator(udid, name, source string, run RunState, root string, pid int, force bool) error {
+	owned, err := claimSimulatorLock(udid, run, root, pid, force)
 	if err != nil {
 		return err
 	}
@@ -169,9 +170,28 @@ func acquireRunSimulator(udid, name, source string, run RunState, root string, p
 	return nil
 }
 
+// runHolderPID is the process that keeps a standalone session's claim alive
+// once the command that made it exits: the run's watchdog worker, which
+// lives exactly as long as the session (it exits on `mav stop` and on lease
+// expiry) and always runs on this machine. Without a live worker it is
+// fallback when that is alive (the probe-logs stream, what held the lock
+// before claims existed), else 0.
+func runHolderPID(run RunState, fallback int) int {
+	records := loadProcessRecords(run)
+	for i := len(records) - 1; i >= 0; i-- {
+		if records[i].Kind == "worker" && records[i].PID > 0 && records[i].PID != os.Getpid() && processAlive(records[i].PID) {
+			return records[i].PID
+		}
+	}
+	if fallback > 0 && processAlive(fallback) {
+		return fallback
+	}
+	return 0
+}
+
 // refreshRunSimulatorHolder makes pid the process that keeps run's lock on
 // udid alive, if run still holds it. `mav open` claims with its own process
-// and hands the claim to the probe-logs stream that outlives it.
+// and hands the claim to the session's worker when it exits.
 func refreshRunSimulatorHolder(udid string, run RunState, pid int) error {
 	if strings.TrimSpace(udid) == "" || run.ID == "" || pid <= 0 {
 		return nil
@@ -254,18 +274,29 @@ func (c CLI) claimOpenSimulator(cfg Config, run RunState, hasBoundRun bool, args
 		}
 		return opened, noop, &failure
 	}
-	if hasBoundRun || preexisting {
+	if hasBoundRun {
 		return opened, noop, nil
+	}
+	if preexisting {
+		// The session keeps its claim; only the holder open moved to
+		// itself goes back to the session's worker.
+		return opened, func() {
+			if holder := runHolderPID(run, 0); holder > 0 {
+				_ = refreshRunSimulatorHolder(udid, run, holder)
+			}
+		}, nil
 	}
 	return opened, func() { releaseRunSimulatorLock(udid, run) }, nil
 }
 
 // finishOpenSimulatorClaim hands a successful open's claim to the process
-// that outlives it. A standalone open exits right after this, so its claim
-// moves to the probe-logs stream (what held the lock before claims existed);
-// with no stream there is nothing left to hold it and it is released rather
-// than left pointing at a dead process. A flow's claim stays with the flow.
-// It reports the lock path when run holds it.
+// that outlives it. Until here the claim is held by open's own process,
+// which closes the window in which the session's previous holder (a probe
+// stream open restarts) was already dead and the simulator looked free. A
+// standalone open exits right after this, so its claim moves to the
+// session's worker (see runHolderPID); with nothing left alive to hold it,
+// it is released rather than left pointing at a dead process. A flow's
+// claim stays with the flow. It reports the lock path when run holds it.
 func (c CLI) finishOpenSimulatorClaim(cfg Config, run RunState, hasBoundRun bool, probeLogPID int) (string, bool) {
 	udid := cfg.SimulatorUDID
 	if targetKind(cfg) != drivers.KindSim || udid == "" {
@@ -277,11 +308,12 @@ func (c CLI) finishOpenSimulatorClaim(cfg Config, run RunState, hasBoundRun bool
 	if hasBoundRun {
 		return simLockPath(udid), true
 	}
-	if probeLogPID <= 0 {
+	holder := runHolderPID(run, probeLogPID)
+	if holder <= 0 {
 		releaseRunSimulatorLock(udid, run)
 		return "", false
 	}
-	if err := refreshRunSimulatorHolder(udid, run, probeLogPID); err != nil {
+	if err := refreshRunSimulatorHolder(udid, run, holder); err != nil {
 		return "", false
 	}
 	return simLockPath(udid), true
@@ -345,23 +377,6 @@ func activeRunSimulator(run RunState) (runSimulatorBinding, bool) {
 		return runSimulatorBinding{}, false
 	}
 	return binding, true
-}
-
-// unbindRunSimulator drops run's claim on its bound simulator: the binding
-// and its lock. Used when the bound simulator is proven gone and the run
-// re-resolves.
-func unbindRunSimulator(run RunState) {
-	binding, ok := readRunSimulatorBinding(run)
-	_ = os.Remove(runSimulatorPath(run))
-	if !ok {
-		return
-	}
-	_ = withSimulatorLockGuard(binding.UDID, func() error {
-		if lock, ok := readSimulatorLock(binding.UDID); ok && lock.RunID == run.ID {
-			_ = os.Remove(simLockPath(binding.UDID))
-		}
-		return nil
-	})
 }
 
 // simulatorHeldByOtherRun answers, for the booted-simulator fallback, whether

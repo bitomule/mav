@@ -468,12 +468,37 @@ func (c CLI) applyActiveRunSimulator(cfg *Config) bool {
 	if asked := c.requestedDevice(); asked != readDeviceRequest(run) {
 		return false
 	}
+	c.renewBoundTargetCommand(*cfg, run, binding)
 	cfg.SimulatorUDID, cfg.SimulatorName = binding.UDID, binding.Name
 	cfg.TargetSource = binding.Source
 	if cfg.TargetSource == "" {
 		cfg.TargetSource = targetSourceRun
 	}
 	return true
+}
+
+// renewBoundTargetCommand keeps renewing what target_command leased while a
+// run holds the simulator it named. Before runs held their simulator, every
+// command re-ran target_command once its cache expired, and that renewed a
+// pool's TTL lease (simpool's `lease`) for a standalone session as a side
+// effect; a session that stopped asking would lose its slot to the pool. It
+// runs at the same cadence (once per cache TTL) and only as a ping: the run
+// keeps its simulator whatever the answer, a different answer is logged as
+// the keepalive logs it, and the cache records the simulator the run uses.
+func (c CLI) renewBoundTargetCommand(cfg Config, run RunState, binding runSimulatorBinding) {
+	command := strings.TrimSpace(cfg.TargetCommand)
+	if binding.Source != targetSourceTargetCommand || command == "" || c.Runner == nil {
+		return
+	}
+	if _, fresh := readTargetCommandCache(run); fresh {
+		return
+	}
+	timeout, err := targetCommandTimeoutFor(cfg)
+	if err != nil {
+		timeout = defaultTargetCommandTimeout
+	}
+	c.pingTargetCommandKeepAlive(run, cfg.Root, command, timeout, binding.UDID)
+	writeTargetCommandCache(run, binding.UDID, binding.Name, "", readDeviceRequest(run))
 }
 
 // deviceTargetSource distinguishes a physical device pinned in the config
@@ -953,16 +978,20 @@ func (c CLI) staleSimulatorTargetRetry(cfg Config) (retried Config, previousUDID
 	previousUDID = cfg.SimulatorUDID
 	invalidateTargetCommandCache(run)
 	// The bound simulator is proven gone (the caller checked it is not
-	// booted), so the run gives up its claim on it; otherwise resolution
-	// below would hand the same dead UDID straight back.
+	// booted), so resolution below must ask again instead of handing the
+	// run's binding straight back. The binding is set aside, not dropped:
+	// the run keeps its lock on the old simulator until a new one is
+	// actually secured, and gets its binding back if the retry fails (a
+	// simulator that was only briefly not booted stays the run's).
 	binding, wasBound := readRunSimulatorBinding(run)
 	wasBound = wasBound && binding.UDID == previousUDID
-	holderPID := 0
-	if lock, ok := readSimulatorLock(previousUDID); ok && lock.RunID == run.ID {
-		holderPID = lock.PID
-	}
 	if wasBound {
-		unbindRunSimulator(run)
+		_ = os.Remove(runSimulatorPath(run))
+	}
+	restore := func() {
+		if wasBound {
+			bindRunSimulator(run, binding.UDID, binding.Name, binding.Source)
+		}
 	}
 	fresh, err := LoadConfig(c.Root)
 	if err != nil {
@@ -973,18 +1002,23 @@ func (c CLI) staleSimulatorTargetRetry(cfg Config) (retried Config, previousUDID
 		// Retrying did not produce a usable target either. ok=false leaves
 		// the caller reporting the original dispatch failure, which is the
 		// one the operator was already looking at.
+		restore()
 		return Config{}, "", false
 	}
 	if fresh.SimulatorUDID == "" || fresh.SimulatorUDID == previousUDID {
+		restore()
 		return Config{}, "", false
 	}
 	if wasBound {
-		// Re-claim on the new simulator before anything is dispatched to
-		// it, under the same rule as the first claim and held alive by the
-		// same process.
-		if err := acquireRunSimulator(fresh.SimulatorUDID, fresh.SimulatorName, fresh.TargetSource, run, c.Root, holderPID, false); err != nil {
+		// Claim the new simulator before anything is dispatched to it,
+		// under the same rule as the first claim, held by the session's
+		// worker when there is one; only then let go of the old one.
+		holder := runHolderPID(run, 0)
+		if err := acquireRunSimulator(fresh.SimulatorUDID, fresh.SimulatorName, fresh.TargetSource, run, c.Root, holder, false); err != nil {
+			restore()
 			return Config{}, "", false
 		}
+		releaseRunSimulatorLock(previousUDID, run)
 	}
 	return fresh, previousUDID, true
 }

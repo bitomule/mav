@@ -190,10 +190,13 @@ func TestFailedOpenReleasesItsClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { killRunProcesses(root) })
+	claimedAtBoot := false
 	runner := observingRunner{
 		fakeRunner: fakeRunner{tools: cfg.Tools},
 		observe: func(name string, args []string) (CommandResult, bool) {
 			if name == "xcrun" && len(args) >= 2 && args[0] == "simctl" && args[1] == "boot" {
+				lock, ok := readSimulatorLock(udid)
+				claimedAtBoot = ok && lock.Project == root
 				return CommandResult{Stderr: "boom", Code: 1, Err: errors.New("boom")}, true
 			}
 			return CommandResult{}, false
@@ -204,6 +207,9 @@ func TestFailedOpenReleasesItsClaim(t *testing.T) {
 	allowFail(t, cli.Run(context.Background(), []string{"open"}))
 	if !strings.Contains(out.String(), "fail code=sim_boot_failed") {
 		t.Fatalf("want sim_boot_failed, got %q", out.String())
+	}
+	if !claimedAtBoot {
+		t.Fatal("open did not hold the simulator when it tried to boot it")
 	}
 	if lock, ok := readSimulatorLock(udid); ok {
 		t.Fatalf("a failed open left its lock behind: %+v", lock)
@@ -344,10 +350,16 @@ func TestCommandsTargetTheActiveRunsSimulator(t *testing.T) {
 	if data, err := os.ReadFile(targetCommandCachePath(run)); err == nil && strings.Contains(string(data), other) {
 		t.Fatalf("the run's target-command.json was rewritten with another simulator: %s", data)
 	}
+	// target_command is still asked, once per cache TTL, so a pool lease
+	// behind it is renewed; its different answer is logged, not followed.
+	if logs, _ := os.ReadFile(run.LogsPath); !strings.Contains(string(logs), "target_command now resolves to "+other) {
+		t.Fatalf("target_command was not re-asked to renew its lease; logs=%q", logs)
+	}
 
 	// Once the run has let go of it, resolution goes back to the normal
-	// precedence.
+	// precedence: target_command, once its cache has expired.
 	releaseRunSimulatorLocks(run)
+	invalidateTargetCommandCache(run)
 	out.Reset()
 	if err := cli.Run(context.Background(), []string{"logs", "--run", runID}); err != nil {
 		t.Fatal(err)
@@ -469,5 +481,133 @@ func TestClaimTakesOverStaleLock(t *testing.T) {
 	}
 	if lock, ok := readSimulatorLock(udid); !ok || lock.RunID != run.ID {
 		t.Fatalf("want the lock taken over by %s, got %+v", run.ID, lock)
+	}
+}
+
+// The stale-simulator retry keeps the run's claim when it finds nothing
+// better, and moves it only once the new simulator is secured.
+func TestStaleRetryMovesTheClaimOnlyWhenItSecuresAnotherSimulator(t *testing.T) {
+	gone := claimTestUDID(t, "GONE")
+	next := claimTestUDID(t, "NEXT")
+	cfg := DefaultConfig(t.TempDir())
+	cfg.TargetCommand = "print-target"
+	root, runID := newTargetCommandRun(t, cfg)
+	run, err := LoadRun(root, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acquireRunSimulator(gone, "Gone", targetSourceTargetCommand, run, root, os.Getpid(), false); err != nil {
+		t.Fatal(err)
+	}
+	bound := cfg
+	bound.SimulatorUDID = gone
+
+	// target_command answers the same simulator: nothing to retry on, and
+	// the run must still hold it.
+	same := CLI{Runner: fakeRunner{out: map[string]string{targetCommandKey(root, "print-target"): gone + "\n"}}, Root: root, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}
+	if _, _, ok := same.staleSimulatorTargetRetry(bound); ok {
+		t.Fatal("no other simulator was available, the retry must not report one")
+	}
+	if binding, ok := activeRunSimulator(run); !ok || binding.UDID != gone {
+		t.Fatalf("a failed retry must leave the run's claim on %s, got %+v ok=%v", gone, binding, ok)
+	}
+
+	// target_command answers another simulator: the run claims it, then
+	// lets go of the old one.
+	moved := CLI{Runner: fakeRunner{out: map[string]string{targetCommandKey(root, "print-target"): next + "\n"}}, Root: root, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}
+	fresh, previous, ok := moved.staleSimulatorTargetRetry(bound)
+	if !ok || fresh.SimulatorUDID != next || previous != gone {
+		t.Fatalf("want a retry onto %s, got ok=%v udid=%s previous=%s", next, ok, fresh.SimulatorUDID, previous)
+	}
+	if lock, ok := readSimulatorLock(next); !ok || lock.RunID != run.ID {
+		t.Fatalf("the run must hold %s after the retry, got %+v ok=%v", next, lock, ok)
+	}
+	if lock, ok := readSimulatorLock(gone); ok {
+		t.Fatalf("the run must have released %s, got %+v", gone, lock)
+	}
+}
+
+// `mav run --run <id>` over a session `mav open` started: the flow takes the
+// session's claim over and holds it with its own process for every step,
+// including after its own open step restarts the session's streams.
+func TestFlowOverExistingRunHoldsTheClaimThroughItsSteps(t *testing.T) {
+	udid := claimTestUDID(t, "RUNREUSE")
+	root := t.TempDir()
+	cfg := DefaultConfig(root)
+	cfg.BundleID = "com.example.app"
+	cfg.AllowShell = true
+	cfg.SimulatorUDID = udid
+	cfg.Tools = map[string]bool{"xcrun": true, "axe": true}
+	cfg.Launch = LaunchConfig{Mode: "already_installed", Commands: LaunchCommands{Launch: `xcrun simctl launch "$MAV_UDID" "$MAV_BUNDLE_ID"`}}
+	if err := SaveConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { killRunProcesses(root) })
+	runner := fakeRunner{tools: cfg.Tools}
+	var out bytes.Buffer
+	cli := CLI{Runner: runner, Root: root, Stdout: &out, Stderr: &bytes.Buffer{}}
+	if err := cli.Run(context.Background(), []string{"open"}); err != nil {
+		t.Fatal(err)
+	}
+	session, err := LoadRun(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := filepath.Join(t.TempDir(), "lock-after-open.json")
+	flow := "steps:\n  - open: {}\n  - exec: { cmd: 'cp \"" + simLockPath(udid) + "\" \"" + seen + "\"' }\n"
+	flowPath := filepath.Join(root, "flow.yaml")
+	if err := os.WriteFile(flowPath, []byte(flow), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := cli.Run(context.Background(), []string{"run", flowPath, "--run", session.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "ok cmd=run") {
+		t.Fatalf("flow failed: %q", out.String())
+	}
+	data, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatalf("no lock while the flow's steps ran: %v", err)
+	}
+	var during simulatorLock
+	if err := json.Unmarshal(data, &during); err != nil {
+		t.Fatal(err)
+	}
+	if during.RunID != session.ID || during.PID != os.Getpid() || !simulatorLockFresh(during) {
+		t.Fatalf("after its open step the flow must hold the claim with its own live process, got %+v (flow pid %d)", during, os.Getpid())
+	}
+	if lock, ok := readSimulatorLock(udid); ok {
+		t.Fatalf("the flow left its lock behind: %+v", lock)
+	}
+}
+
+// `mav open --no-relaunch` re-entering a live session restarts the probe
+// stream that used to hold the lock. The claim must come out of it held by a
+// live process of the session, not by the stream it just killed.
+func TestNoRelaunchOpenKeepsTheSessionClaimAlive(t *testing.T) {
+	root := mkShortRoot(t)
+	udid := claimTestUDID(t, "NORELAUNCH")
+	t.Cleanup(func() { killRunProcesses(root) })
+	writeConcurrencyConfig(t, root)
+	cfg, err := LoadConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.SimulatorUDID = udid
+	if err := SaveConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", writeFakeXcrun(t)+":"+os.Getenv("PATH"))
+	for _, args := range [][]string{{"open"}, {"open", "--no-relaunch"}} {
+		var out bytes.Buffer
+		cli := CLI{Runner: ExecRunner{}, Root: root, Stdout: &out, Stderr: &bytes.Buffer{}}
+		if err := cli.Run(context.Background(), args); err != nil || !strings.Contains(out.String(), "ok cmd=open") {
+			t.Fatalf("%v: %v %q", args, err, out.String())
+		}
+		lock, ok := readSimulatorLock(udid)
+		if !ok || lock.Project != root || lock.PID == os.Getpid() || !simulatorLockFresh(lock) {
+			t.Fatalf("after %v the session must hold %s with a live process of its own, got %+v ok=%v", args, udid, lock, ok)
+		}
 	}
 }
