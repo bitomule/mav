@@ -1891,6 +1891,44 @@ steps:
         observe: delta
 ```
 
+### Containment: `parentOf` and `inside`
+
+Two selector fields relate an element to the tree around it, and each is the
+other seen from the opposite side:
+
+- `parentOf: <selector>` matches an element that **contains** a descendant
+  matching the nested selector.
+- `inside: <selector>` matches an element that **has an ancestor** (parent,
+  grandparent, ...) matching the nested selector.
+
+Both are strict: an element is never inside itself. Like every other field they
+combine with AND, so `inside` narrows a selector to one container, which is how
+you say "this text, but only within that field":
+
+```yaml
+steps:
+  # The search field no longer holds the keyword.
+  - assert:
+      not:
+        textRegex: "^iphone.*"
+        inside: { id: SearchBar.input }
+
+  # The same label exists in the toolbar and in the sheet: tap the sheet's.
+  - tap:
+      where:
+        text: Done
+        inside: { id: filtersSheet }
+```
+
+The nested selector is a full selector and is evaluated against the whole
+tree, so it can carry its own predicates, including another `inside`:
+`inside: { role: cell, inside: { id: resultsList } }`. It has to say something
+(`inside: {}` is `selector_inside_missing`), and `index` and `find` are refused
+inside it (`selector_inside_index_unsupported`,
+`selector_inside_find_unsupported`) because it only asks whether an ancestor
+exists. On the command line, pass the selector as JSON:
+`mav ui tap --where-json '{"text":"Done","inside":{"id":"filtersSheet"}}'`.
+
 Use repeated `--target` plus `--jobs` for isolated concurrent runs. Install and
 verify optional runtime dependencies with
 `mav setup --install simtime lldb-dap`; this checks both

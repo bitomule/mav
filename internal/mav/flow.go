@@ -65,6 +65,7 @@ type FlowCondition struct {
 	Bounds         string        `yaml:"bounds,omitempty"`
 	Near           *NearSelector `yaml:"near,omitempty"`
 	ParentOf       *Selector     `yaml:"parentOf,omitempty"`
+	Inside         *Selector     `yaml:"inside,omitempty"`
 	// Find is carried so a condition can SAY it was written with words, not so
 	// it can evaluate them. Dropping it here is what made
 	// `assert: { where: { find: "..." } }` read as an empty selector and fail
@@ -979,6 +980,13 @@ func expandFlowConditionEnv(condition FlowCondition, env map[string]string) (Flo
 		}
 		condition.ParentOf = &parent
 	}
+	if condition.Inside != nil {
+		inside, err := expandSelectorEnv(*condition.Inside, env)
+		if err != nil {
+			return FlowCondition{}, err
+		}
+		condition.Inside = &inside
+	}
 	for i := range condition.Any {
 		child, err := expandFlowConditionEnv(condition.Any[i], env)
 		if err != nil {
@@ -1044,6 +1052,13 @@ func expandSelectorEnv(selector Selector, env map[string]string) (Selector, erro
 			return Selector{}, err
 		}
 		selector.ParentOf = &parent
+	}
+	if selector.Inside != nil {
+		inside, err := expandSelectorEnv(*selector.Inside, env)
+		if err != nil {
+			return Selector{}, err
+		}
+		selector.Inside = &inside
 	}
 	return selector, nil
 }

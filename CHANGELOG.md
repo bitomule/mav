@@ -14,6 +14,17 @@ process; the suite stops at the first failure unless `--continue-on-failure` is
 set, fails with `suite_empty` when nothing is selected, and always writes the
 JUnit report when `--junit` is given. Running one flow file is unchanged.
 
+**Selectors can say where an element lives: `inside`.**
+
+`parentOf` selects a container by what it holds, but there was no way to select
+an element by what holds it. `inside: <selector>` matches elements that have an
+ancestor matching the nested selector, in a step's `where`, in `all`/`any`/`not`
+conditions and in `--where-json`.
+
+```yaml
+- assert: { not: { textRegex: "^iphone.*", inside: { id: SearchBar.input } } }
+```
+
 ## v0.35.0
 
 **`mav goal` handles navigation and action objectives; `goto` is retired.**
