@@ -3162,7 +3162,9 @@ func (c CLI) uiTap(ctx context.Context, opts GlobalOptions, cfg Config, args []s
 					fields[k] = v
 				}
 				if verify {
-					fields["verified"] = c.verifyTapChangedSomething(ctx, cfg, before)
+					// The tree compared by --verify cannot see the page the
+					// tap acted on, so it would read unchanged either way.
+					fields["verified"] = "unavailable"
 				}
 				c.appendCurrentCommand(command, result)
 				return c.writeFastPathResult(ctx, cfg, args, "ui.tap", fields)
@@ -6849,7 +6851,7 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 		}
 		err := c.waitForConditionSet(ctx, step.Params, nil, all, step.Not, prefer)
 		fields := copyParams(step.Params)
-		for k, v := range c.waitTimeoutWebFields(ctx, err, all, step.Not) {
+		for k, v := range c.waitTimeoutWebFields(ctx, err, step.Params, all, step.Not) {
 			fields[k] = v
 		}
 		return fields, err
