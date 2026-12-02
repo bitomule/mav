@@ -150,9 +150,6 @@ ios_application(
 	if cfg.BundleID != "com.example.demo" {
 		t.Fatalf("bundle=%q", cfg.BundleID)
 	}
-	if cfg.PreferredUIDriver != "axe" {
-		t.Fatalf("driver=%q", cfg.PreferredUIDriver)
-	}
 }
 
 func TestSetupConfigSkipsHiddenWorktrees(t *testing.T) {

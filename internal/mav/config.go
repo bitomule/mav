@@ -27,25 +27,28 @@ const (
 type Config struct {
 	InputContext *drivers.InputContext
 
-	ProjectName       string
-	Root              string
-	TargetKind        string
-	AppTarget         string
-	DeviceTarget      string
-	DeviceUDID        string
-	DeviceName        string
-	BundleID          string
-	ProcessName       string
-	SimulatorUDID     string
-	SimulatorName     string
-	SimulatorRuntime  string
-	Locale            string
-	Language          string
-	LogSubsystem      string
-	LogCategory       string
-	PreferredUIDriver string
-	AllowShell        bool
-	TargetCommand     string
+	ProjectName      string
+	Root             string
+	TargetKind       string
+	AppTarget        string
+	DeviceTarget     string
+	DeviceUDID       string
+	DeviceName       string
+	BundleID         string
+	ProcessName      string
+	SimulatorUDID    string
+	SimulatorName    string
+	SimulatorRuntime string
+	Locale           string
+	Language         string
+	LogSubsystem     string
+	LogCategory      string
+	AllowShell       bool
+	TargetCommand    string
+
+	// DeprecatedKeys names keys the config file still carries that mav reads
+	// and ignores, so doctor can say so instead of letting them look live.
+	DeprecatedKeys []string
 
 	// TargetCommandRequired says a configured target_command is the only
 	// acceptable source of the simulator: if it fails, times out or prints
@@ -136,11 +139,10 @@ type LaunchCommands struct {
 
 func DefaultConfig(root string) Config {
 	return Config{
-		Root:              root,
-		TargetKind:        "simulator",
-		LogCategory:       "probe",
-		PreferredUIDriver: "axe",
-		Tools:             map[string]bool{},
+		Root:        root,
+		TargetKind:  "simulator",
+		LogCategory: "probe",
+		Tools:       map[string]bool{},
 	}
 }
 
@@ -348,7 +350,9 @@ func loadConfig(root, profileOverride string, skipProfile bool) (Config, error) 
 	cfg.Language = raw.Language
 	cfg.LogSubsystem = raw.LogSubsystem
 	cfg.LogCategory = raw.LogCategory
-	cfg.PreferredUIDriver = raw.PreferredUIDriver
+	if strings.TrimSpace(raw.PreferredUIDriver) != "" {
+		cfg.DeprecatedKeys = append(cfg.DeprecatedKeys, "preferred_ui_driver")
+	}
 	cfg.AllowShell = raw.AllowShell
 	cfg.TargetCommand = raw.TargetCommand
 	cfg.TargetCommandRequired = raw.TargetCommandRequired
@@ -506,29 +510,35 @@ func profileNames(cfg Config) []string {
 }
 
 type configYAML struct {
-	ProjectName           string        `yaml:"project_name"`
-	TargetKind            string        `yaml:"target_kind"`
-	AppTarget             string        `yaml:"app_target,omitempty"`
-	DeviceTarget          string        `yaml:"device_target,omitempty"`
-	DeviceUDID            string        `yaml:"device_udid,omitempty"`
-	DeviceName            string        `yaml:"device_name,omitempty"`
-	BundleID              string        `yaml:"bundle_id"`
-	ProcessName           string        `yaml:"process_name"`
-	App                   configAppYAML `yaml:"app"`
-	SimulatorUDID         string        `yaml:"simulator_udid"`
-	SimulatorName         string        `yaml:"simulator_name"`
-	SimulatorRuntime      string        `yaml:"simulator_runtime"`
-	Locale                string        `yaml:"locale"`
-	Language              string        `yaml:"language"`
-	LogSubsystem          string        `yaml:"log_subsystem"`
-	LogCategory           string        `yaml:"log_category"`
-	PreferredUIDriver     string        `yaml:"preferred_ui_driver"`
-	AllowShell            bool          `yaml:"allow_shell,omitempty"`
-	TargetCommand         string        `yaml:"target_command,omitempty"`
-	TargetCommandRequired *bool         `yaml:"target_command_required,omitempty"`
-	TargetCommandTimeout  string        `yaml:"target_command_timeout,omitempty"`
-	VM                    bool          `yaml:"vm,omitempty"`
-	Launch                LaunchConfig  `yaml:"launch,omitempty"`
+	ProjectName      string        `yaml:"project_name"`
+	TargetKind       string        `yaml:"target_kind"`
+	AppTarget        string        `yaml:"app_target,omitempty"`
+	DeviceTarget     string        `yaml:"device_target,omitempty"`
+	DeviceUDID       string        `yaml:"device_udid,omitempty"`
+	DeviceName       string        `yaml:"device_name,omitempty"`
+	BundleID         string        `yaml:"bundle_id"`
+	ProcessName      string        `yaml:"process_name"`
+	App              configAppYAML `yaml:"app"`
+	SimulatorUDID    string        `yaml:"simulator_udid"`
+	SimulatorName    string        `yaml:"simulator_name"`
+	SimulatorRuntime string        `yaml:"simulator_runtime"`
+	Locale           string        `yaml:"locale"`
+	Language         string        `yaml:"language"`
+	LogSubsystem     string        `yaml:"log_subsystem"`
+	LogCategory      string        `yaml:"log_category"`
+	// PreferredUIDriver is read and never written. Nothing ever routed by it:
+	// the router picks each capability by health and cost, and AXe 2 is the
+	// tree, tap and typing driver on purpose (idb measured 20 labels where
+	// AXe 2 read 27, and lost the ids a flow waits on). A config that still
+	// carries it loads, doctor names it as obsolete, and the next setup
+	// rewrites the file without it.
+	PreferredUIDriver     string       `yaml:"preferred_ui_driver,omitempty"`
+	AllowShell            bool         `yaml:"allow_shell,omitempty"`
+	TargetCommand         string       `yaml:"target_command,omitempty"`
+	TargetCommandRequired *bool        `yaml:"target_command_required,omitempty"`
+	TargetCommandTimeout  string       `yaml:"target_command_timeout,omitempty"`
+	VM                    bool         `yaml:"vm,omitempty"`
+	Launch                LaunchConfig `yaml:"launch,omitempty"`
 
 	DefaultProfile string                 `yaml:"default_profile,omitempty"`
 	Profiles       map[string]profileYAML `yaml:"profiles,omitempty"`
@@ -645,7 +655,6 @@ func SaveConfig(root string, cfg Config) error {
 		Language:              cfg.Language,
 		LogSubsystem:          probeLogSubsystem(cfg),
 		LogCategory:           probeLogCategory(cfg),
-		PreferredUIDriver:     cfg.PreferredUIDriver,
 		AllowShell:            cfg.AllowShell,
 		TargetCommand:         strings.TrimSpace(cfg.TargetCommand),
 		TargetCommandRequired: cfg.TargetCommandRequired,
@@ -758,11 +767,6 @@ func SetupConfig(root string, runner Runner) (Config, error) {
 		cfg.SimulatorName = name
 		cfg.SimulatorRuntime = runtime
 	}
-	if cfg.Tools["axe"] {
-		cfg.PreferredUIDriver = "axe"
-	} else if cfg.Tools["idb"] {
-		cfg.PreferredUIDriver = "idb"
-	}
 	if candidate, ok := selectLaunchCandidate(root, cfg); ok {
 		if candidate.AppTarget != "" {
 			cfg.AppTarget = candidate.AppTarget
@@ -826,9 +830,6 @@ func mergeSetupConfig(existing, detected Config) Config {
 	}
 	if existing.LogCategory != "" {
 		merged.LogCategory = existing.LogCategory
-	}
-	if existing.PreferredUIDriver != "" {
-		merged.PreferredUIDriver = existing.PreferredUIDriver
 	}
 	if existing.AllowShell {
 		merged.AllowShell = true

@@ -736,6 +736,10 @@ func (c CLI) doctor(ctx context.Context, opts GlobalOptions) error {
 	}
 	tools := caps.Tools
 	fields := caps.fields()
+	if len(cfg.DeprecatedKeys) > 0 {
+		fields["config_deprecated"] = strings.Join(cfg.DeprecatedKeys, ",")
+		fields["config_deprecated_next"] = "remove it from .mav/config.yaml, or rerun mav setup to rewrite the file without it"
+	}
 	if tools["axe"] {
 		if issue, next := c.ResolveAXeIssue(ctx); issue != "" {
 			if targetKind(cfg) != drivers.KindMac {
@@ -929,6 +933,7 @@ func (c CLI) setup(ctx context.Context, opts GlobalOptions, args []string) error
 		return Fail("setup_install_missing", nil).Write(c.Stdout)
 	}
 	extra := map[string]string{}
+	var upgraded []string
 	commands := map[string][]string{
 		"axe":       {"brew", "install", "cameroncooke/axe/axe"},
 		"baguette":  {"brew", "install", "tddworks/tap/baguette"},
@@ -981,6 +986,11 @@ func (c CLI) setup(ctx context.Context, opts GlobalOptions, args []string) error
 			if !ok {
 				return nil
 			}
+			if ok, lifted, err := c.ensureSetupFloor(ctx, opts, tool); err != nil || !ok {
+				return err
+			} else if lifted {
+				upgraded = append(upgraded, tool)
+			}
 			continue
 		}
 		if tool == "vm" {
@@ -1005,8 +1015,16 @@ func (c CLI) setup(ctx context.Context, opts GlobalOptions, args []string) error
 		if result.Err != nil {
 			return Fail("setup_failed", map[string]string{"tool": tool, "stderr": firstLine(result.Stderr)}).Write(c.Stdout)
 		}
+		if ok, lifted, err := c.ensureSetupFloor(ctx, opts, tool); err != nil || !ok {
+			return err
+		} else if lifted {
+			upgraded = append(upgraded, tool)
+		}
 	}
 	fields := map[string]string{"installed": strings.Join(tools, ",")}
+	if len(upgraded) > 0 {
+		fields["upgraded"] = strings.Join(upgraded, ",")
+	}
 	for key, value := range extra {
 		fields[key] = value
 	}
@@ -1052,10 +1070,6 @@ func (c CLI) setupLLDBDAP(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// setupCoreDeps is what `mav setup --install deps` installs: the required tool
-// every simulator and device command routes through.
-var setupCoreDeps = []string{"axe"}
-
 // trustBrewTap lets Homebrew 7 load a formula from a third-party tap, which it
 // refuses until the tap is trusted ("Refusing to load formula ... from
 // untrusted tap"). Asking mav to install the tool is the consent. An older
@@ -1078,6 +1092,9 @@ func (c CLI) trustBrewTap(ctx context.Context, opts GlobalOptions, cmd []string)
 }
 
 func (c CLI) setupIDB(ctx context.Context, opts GlobalOptions) (bool, error) {
+	if ok, err := c.requireIDBClientInstaller(); !ok {
+		return false, err
+	}
 	if _, err := c.Runner.LookPath("pipx"); err == nil {
 		python := ""
 		if _, err := c.Runner.LookPath("python3.12"); err == nil {
@@ -1224,9 +1241,6 @@ func (c CLI) promptSetupConfig(cfg Config) (Config, error) {
 		return cfg, err
 	}
 	if cfg.LogCategory, err = c.promptString(prompts, reader, "log_category", cfg.LogCategory); err != nil {
-		return cfg, err
-	}
-	if cfg.PreferredUIDriver, err = c.promptString(prompts, reader, "preferred_ui_driver", cfg.PreferredUIDriver); err != nil {
 		return cfg, err
 	}
 	cfg.AllowShell, err = c.promptBool(prompts, reader, "allow_shell", cfg.AllowShell)
