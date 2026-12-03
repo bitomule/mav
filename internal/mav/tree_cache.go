@@ -98,6 +98,16 @@ func (t *treeCache) invalidate() {
 	t.gen++
 }
 
+// freshPoll is what a polling loop calls between two checks of the same
+// screen. A step dirties the cache only on the way into and out of itself, so
+// a wait/waitUntil/scrollUntil/whileNotVisible that polls INSIDE one step
+// would otherwise be handed the tree its first poll stored until it timed out,
+// however much the screen changed. It is invalidate under the name of the
+// reason, so a loop reads as what it needs rather than how it gets it. It is
+// never called before a loop's FIRST check: that one may still reuse the tree
+// the previous read-only step left.
+func (t *treeCache) freshPoll() { t.invalidate() }
+
 // generation is how many times anything has dirtied this cache. It answers one
 // question and only one: has something already moved in this run? A flow's
 // first acting step is standing on a screen nobody has touched since the app

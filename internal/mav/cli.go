@@ -7237,6 +7237,7 @@ func (c CLI) executeWhileNotVisibleFlowStepBoundWithOptions(ctx context.Context,
 			}
 		}
 		time.Sleep(200 * time.Millisecond)
+		c.trees.freshPoll()
 	}
 }
 
@@ -7794,6 +7795,9 @@ func (c CLI) waitForConditionSet(ctx context.Context, params map[string]string, 
 			return c.stuckWaitError(ctx)
 		}
 		time.Sleep(250 * time.Millisecond)
+		// The screen may have moved while we slept: the next poll must read it
+		// rather than be handed the tree this poll stored (see freshPoll).
+		c.trees.freshPoll()
 	}
 }
 
@@ -7856,6 +7860,8 @@ func (c CLI) scrollUntilFlowConditionWithSelector(ctx context.Context, params ma
 			return nil, fmt.Errorf("swipe_failed")
 		}
 		time.Sleep(500 * time.Millisecond)
+		// The swipe moved the screen; the next check must read the new one.
+		c.trees.freshPoll()
 	}
 	fields := map[string]string{"swipes": strconv.Itoa(maxSwipes), "direction": direction}
 	if consultations > 0 {
@@ -8099,6 +8105,8 @@ func (c CLI) evaluateSingleConditionWithPrefer(ctx context.Context, condition Fl
 	if condition.Stable {
 		first := hashElements(elements)
 		time.Sleep(200 * time.Millisecond)
+		// Two reads of one cache entry are equal by construction.
+		c.trees.freshPoll()
 		secondTree, secondErr := c.describeUITree(ctx, cfg, prefer, false)
 		if secondErr != nil || secondTree.Result.Err != nil {
 			return false, fmt.Errorf("tree_failed")
