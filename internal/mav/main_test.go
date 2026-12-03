@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -55,7 +56,53 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(code)
 	}
-	os.Exit(m.Run())
+	os.Exit(runSuiteWithPrivateTempDir(m))
+}
+
+// machineTempDir is os.TempDir() as the suite found it, before
+// runSuiteWithPrivateTempDir moved it: the directory every other mav process
+// on the machine shares.
+var machineTempDir string
+
+// runSuiteWithPrivateTempDir runs the suite with $TMPDIR pointing at a
+// directory of its own.
+//
+// Simulator locks (simlock.go) live under os.TempDir() on purpose: a real
+// claim must be seen by every mav process of this user, whatever project it
+// runs in. For a test suite that is shared state between every `go test` on
+// the machine. The fixtures reuse fixed UDIDs ("SIM" alone in dozens of
+// tests, CLAIM-<label>-001 from claimTestUDID), so two suites running at once
+// -- two worktrees' `make check` -- took each other's claims: one failed with
+// sim_locked, or found the lock it had just written removed by the other's
+// release. Every child the suite starts (workers, `mav run`) inherits the
+// variable, so they all share this directory and nothing outside it.
+func runSuiteWithPrivateTempDir(m *testing.M) int {
+	machineTempDir = os.TempDir()
+	dir, err := os.MkdirTemp("", "mav-test-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "private TMPDIR for the suite:", err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	if err := os.Setenv("TMPDIR", dir); err != nil {
+		fmt.Fprintln(os.Stderr, "private TMPDIR for the suite:", err)
+		return 1
+	}
+	return m.Run()
+}
+
+// TestSimulatorLocksStayInsideTheSuite pins the isolation above: a claim a
+// test takes must land in this suite's own directory, never in the one other
+// suites and real mav runs on the machine read.
+func TestSimulatorLocksStayInsideTheSuite(t *testing.T) {
+	if machineTempDir == "" {
+		t.Fatal("TestMain did not record the machine's temp dir")
+	}
+	lock := filepath.Clean(simLockPath("SIM"))
+	shared := filepath.Join(machineTempDir, "mav", "sim-locks") + string(filepath.Separator)
+	if strings.HasPrefix(lock, shared) {
+		t.Fatalf("simulator locks are shared with the rest of the machine: lock=%s", lock)
+	}
 }
 
 func TestExecRunnerStartDiscardsOutputWithoutALogPath(t *testing.T) {
