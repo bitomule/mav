@@ -44,6 +44,11 @@ type FlowStep struct {
 	// step, checked against what earlier steps bound rather than the screen.
 	Compare []FlowComparison
 	Env     map[string]string
+	// Launch is what an `open` step adds to the launch recipe: arguments for
+	// the app and variables for its environment. Kept out of Params, which is
+	// a flat string map copied into step results, because a value here can be
+	// a token another step produced.
+	Launch launchExtras
 	// Text is the declared source of what a type step types, when it is not a
 	// literal. Inputs is the flow's declaration, carried onto the step so the
 	// executor can resolve one without being handed the whole flow.
@@ -243,6 +248,10 @@ type flowStepPayload struct {
 	Points            []FlowPathPoint `yaml:"points"`
 	From              *FlowCoordinate `yaml:"from"`
 	To                *FlowCoordinate `yaml:"to"`
+
+	// open's per-step launch arguments and environment. Only `open` takes them.
+	Args []string          `yaml:"args"`
+	Env  map[string]string `yaml:"env"`
 }
 
 func LoadFlow(path string) (Flow, error) {
@@ -521,6 +530,15 @@ func parseFlowStepNode(node yaml.Node) (FlowStep, error) {
 		step.OnFailure, step.After = payload.OnFailure, payload.After
 		return step, nil
 	}
+	launch := launchExtras{Args: payload.Args, Env: payload.Env}
+	if payload.Args != nil || payload.Env != nil {
+		if action != "open" {
+			return FlowStep{}, fmt.Errorf("step_field_unsupported field=args/env action=%s: only open takes launch arguments and environment", action)
+		}
+		if err := validateLaunchExtras(launch); err != nil {
+			return FlowStep{}, err
+		}
+	}
 	where := payload.Where
 	if where.IsZero() {
 		if action == "type" {
@@ -543,7 +561,7 @@ func parseFlowStepNode(node yaml.Node) (FlowStep, error) {
 	return FlowStep{
 		Action: action, Params: params, Where: where, After: payload.After,
 		OnFailure: payload.OnFailure, Any: payload.Any, All: payload.All, Not: payload.Not,
-		Points: payload.Points, Text: payload.Text.Source,
+		Points: payload.Points, Text: payload.Text.Source, Launch: launch,
 	}, nil
 }
 
@@ -923,6 +941,11 @@ func expandFlowStepEnv(step FlowStep, baseDir string, env map[string]string, sta
 		step.Params[key] = expanded
 	}
 	resolveSimDataStepPaths(&step, baseDir)
+	launch, err := mapLaunchExtras(step.Launch, func(value string) (string, error) { return expandEnvString(value, env) })
+	if err != nil {
+		return FlowStep{}, err
+	}
+	step.Launch = launch
 	where, err := expandSelectorEnv(step.Where, env)
 	if err != nil {
 		return FlowStep{}, err

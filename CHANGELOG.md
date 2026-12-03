@@ -36,6 +36,21 @@ conditions and in `--where-json`.
   comparisons never reads the screen; combined with a screen condition, both
   must hold.
 
+**Flow `open` steps take their own launch `args` and `env`.**
+
+```yaml
+- exec: { cmd: "./get-token.sh", out: session }
+- open:
+    args: ["-skipOnboarding", "-authToken", "${exec.session.token}"]
+    env: { API_BASE_URL: "http://localhost:8080" }
+```
+
+A value produced by an earlier step now reaches the app on launch without
+bypassing `open` (logs, fixture, clear-state). Arguments are appended after the
+recipe's; variables are layered over the recipe's, the step winning. The trail
+records names and counts, never values. Needs a driver launch; a shell-wrapper
+launch recipe fails with `open_launch_extras_unsupported`.
+
 ## v0.35.0
 
 **`mav goal` handles navigation and action objectives; `goto` is retired.**

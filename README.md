@@ -1951,6 +1951,42 @@ often does re-export the variables itself.
 A prefix on `install` is left to the shell verbatim: those variables are for the
 install tool, not for the app.
 
+#### Per-step arguments and environment in a flow
+
+The recipe's arguments and environment are fixed for the whole run. A flow
+`open` step can add its own, which is how a value produced by an earlier step --
+a session token from an API call, say -- reaches the app on launch:
+
+```yaml
+steps:
+  - exec: { cmd: "./get-token.sh", out: session }
+  - open:
+      clearState: true
+      args: ["-skipOnboarding", "-authToken", "${exec.session.token}"]
+      env: { API_BASE_URL: "http://localhost:8080" }
+```
+
+- `args` is a list, one entry per argument the app receives. There is no shell
+  and no word splitting: `"-name", "Ana María"` is two arguments, the second
+  with a space in it. They go **after** the recipe's own arguments.
+- `env` is a map of variables for the app, delivered the same way as the
+  recipe's `NAME=value` prefix (`SIMCTL_CHILD_*` on a simulator, and so on). For
+  a name both set, the step wins.
+- Values are literal once the flow's own bindings are resolved: `${exec.x.y}`,
+  `${params.x}` and `${env.x}` work, and `$HOME`, `$(...)` and backticks are
+  passed as written. A name must be a valid shell name (letters, digits,
+  underscore, not starting with a digit). YAML numbers and booleans are
+  accepted and delivered as text.
+- They apply to that one `open` step: the next `open` launches without them.
+  Only `open` takes `args` and `env`; any other step that does is refused when
+  the flow is loaded (`step_field_unsupported`).
+- The run's commands trail records the variable names and how many arguments
+  were passed (`env=API_BASE_URL args=3`), never the values.
+- They need MAV to launch through its driver: the canonical launch line or an
+  empty launch command, as above. If `launch.commands.launch` is a wrapper
+  script that runs in a shell, the step fails with
+  `open_launch_extras_unsupported` rather than starting the app without them.
+
 `mav open --clear-state` runs `xcrun simctl uninstall "$MAV_UDID"
 "$MAV_BUNDLE_ID" || true` before the launch recipe. When the configured install
 step fails with a permission error for a `bazel-out` `.app`, MAV retries with a

@@ -57,6 +57,9 @@ type CLI struct {
 	// run --skip-build` has to reach every `open` step the flow dispatches,
 	// and those go through this same value.
 	skipBuild bool
+	// launchExtras is the arguments and environment one flow `open` step adds
+	// to the recipe's launch. Set per step on a copy of the CLI.
+	launchExtras launchExtras
 
 	// tapFallback carries the reason a selector tap ended up going through
 	// the tree and coordinates. uiTap dispatches that fallback by calling
@@ -6083,6 +6086,10 @@ func substituteExecBindingsInStepFields(step FlowStep, bindings flowExecBindings
 			return FlowStep{}, err
 		}
 	}
+	prepared.Launch, err = mapLaunchExtras(step.Launch, func(value string) (string, error) { return substituteExecBindings(value, bindings) })
+	if err != nil {
+		return FlowStep{}, err
+	}
 	prepared.Where, err = substituteBindingsInSelector(step.Where, bindings)
 	if err != nil {
 		return FlowStep{}, err
@@ -6724,7 +6731,7 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 			}
 		}
 		var out bytes.Buffer
-		err := c.withStdout(&out).open(ctx, GlobalOptions{}, args)
+		err := c.withStdout(&out).withLaunchExtras(step.Launch).open(ctx, GlobalOptions{}, args)
 		fields := map[string]string{"run": run.ID}
 		stepErr := commandOutputErr(err, out.String(), "open_failed")
 		// The step's code stays open_failed, like every other command wrapped

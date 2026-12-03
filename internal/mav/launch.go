@@ -46,6 +46,9 @@ func (c CLI) runLaunchRecipe(ctx context.Context, cfg Config, run RunState, clea
 	}
 	appPath := ""
 	driverLaunch := shouldUseDriverLaunch(cfg, commands)
+	if !c.launchExtras.empty() && !driverLaunch {
+		return appPath, &launchStep{Name: "launch", Command: commands.Launch}, launchExtrasNeedDriver(c.launchExtras), ""
+	}
 	if strings.TrimSpace(commands.Launch) == "" && !driverLaunch {
 		return appPath, &launchStep{Name: "launch"}, CommandResult{Stderr: "launch command missing; run mav setup or add launch.commands.launch to .mav/config.yaml", Err: fmt.Errorf("launch_command_missing")}, ""
 	}
@@ -247,6 +250,7 @@ func (c CLI) runLaunchRecipe(ctx context.Context, cfg Config, run RunState, clea
 				return appPath, &step, result, warn
 			}
 			step.Args = args
+			applyLaunchExtras(&step, c.launchExtras)
 			result = c.runDriverLifecycle(ctx, cfg, run, step, appPath)
 		} else {
 			if untranslated := untranslatedLaunchEnvWarning(commands.Launch); untranslated != "" {
