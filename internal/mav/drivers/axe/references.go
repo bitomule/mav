@@ -24,6 +24,9 @@ type referenceEnvelope struct {
 			Targets, Scroll, Text []string
 			NextRowOffset         *int              `json:"nextRowOffset"`
 			UnavailableReferences map[string]string `json:"unavailableReferences"`
+			WebContent            *struct {
+				Controls int `json:"controls"`
+			} `json:"webContent"`
 		} `json:"capture"`
 		Action *drivers.InputReceipt `json:"action"`
 		Cache  struct {
@@ -101,8 +104,16 @@ func (d *Driver) referenceRun(ctx context.Context, t drivers.Target, mutation bo
 }
 
 func (d *Driver) ReferenceSnapshot(ctx context.Context, t drivers.Target) (drivers.ReferenceSnapshot, error) {
+	return d.referenceSnapshot(ctx, t, false)
+}
+
+func (d *Driver) referenceSnapshot(ctx context.Context, t drivers.Target, web bool) (drivers.ReferenceSnapshot, error) {
 	var snapshot drivers.ReferenceSnapshot
 	args := []string{"describe-ui", "--row-limit", "64"}
+	if web {
+		// Only the first page asks: later pages read the same snapshot.
+		args = append(args, "--web")
+	}
 	for page := 0; page < 64; page++ {
 		env, _, err := d.referenceRun(ctx, t, false, args...)
 		if err != nil {
@@ -114,6 +125,9 @@ func (d *Driver) ReferenceSnapshot(ctx context.Context, t drivers.Target) (drive
 		}
 		if page == 0 {
 			snapshot.ID, snapshot.PID, snapshot.Context = c.SnapshotID, c.ApplicationPID, c.Context
+			if c.WebContent != nil {
+				snapshot.WebControls = c.WebContent.Controls
+			}
 		} else if snapshot.ID != c.SnapshotID || snapshot.PID != c.ApplicationPID || string(snapshot.Context) != string(c.Context) {
 			return snapshot, fmt.Errorf("axe_agent_snapshot_changed_during_paging")
 		}
