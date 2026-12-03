@@ -867,6 +867,7 @@ delay
 sleep
 logs
 exec
+exec.stop
 crashes
 sim.appearance
 sim.statusbar.set
@@ -1203,6 +1204,45 @@ itself:
 - tap: { id: EmailField }
 - type: "${exec.credentials.email}"
 ```
+
+A plain `exec` step owns its whole process group and stops it when the step
+ends, so `nohup ... &` inside one does not leave a helper running. For a
+helper that has to stay up across later steps (a mock backend, a proxy, a log
+tailer), start it with `background: true` and a `name`:
+
+```yaml
+- exec:
+    cmd: "mitmdump -p 8080 --server-replay mocks/search.flows"
+    background: true
+    name: mock
+    port: 8080          # wait until 127.0.0.1:8080 accepts a connection
+    timeout: 20s        # how long to wait for it to be ready (default 30s)
+- open: {}
+- tap: { id: SearchField }
+- exec.stop: mock     # optional; `exec.stop: { name: mock, timeout: 5s }`
+```
+
+MAV starts it in a process group of its own and owns its lifetime:
+
+- `contains` waits until the helper's stdout or stderr contains the text, and
+  `port` (a port on this Mac, or `host:port`) until it accepts a TCP
+  connection. A helper that exits or is not ready within `timeout` fails the
+  step (`exec_background_exited`, `exec_background_not_ready`) and is stopped.
+  Without either, a command that fails as soon as it starts (a typo answering
+  127) still fails the step.
+- `exec.stop` sends SIGTERM to the helper's whole group, children included,
+  and SIGKILL after `timeout` (default 5s). It fails with
+  `exec_background_exited` if the helper had already died on its own, so end
+  the flow with `exec.stop` when the helper dying mid-run should fail it.
+- Whatever is still running when the run ends is stopped the same way,
+  whether the flow passed, failed, or was interrupted with Ctrl-C/SIGTERM, and
+  recorded in the run's `commands.jsonl`. If `mav` itself is killed with
+  SIGKILL, a watchdog stops the helper's group (SIGTERM, then SIGKILL).
+- `${exec.NAME.pid}`, `${exec.NAME.stdout}` and `${exec.NAME.stderr}` name
+  the helper's process group id and its output files in the run directory.
+- A helper that leaves its process group (`setsid`, a daemon that
+  double-forks into a new session) escapes all of this; keep it in the
+  foreground of its command or behind a wrapper that does.
 
 ## Simulators
 
