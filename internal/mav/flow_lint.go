@@ -3,6 +3,7 @@ package mav
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -142,6 +143,29 @@ func lintFlowStep(index int, step FlowStep, cfg Config) []flowLintIssue {
 		if keys := statusBarParamsIn(step.Params); len(keys) > 0 {
 			add("warning", "status_bar_clear_params_ignored", fmt.Sprintf("sim.statusbar.clear resets the whole status bar and ignores %s", strings.Join(keys, ", ")))
 		}
+	case "open":
+		if raw := step.Params["permissions"]; raw != "" && !isFlowBinding(raw) {
+			if _, err := parsePermissions(raw); err != nil {
+				add("error", "permissions_invalid", err.Error())
+			}
+		}
+	case "sim.media.add":
+		files := splitFlowFiles(step.Params["files"])
+		if len(files) == 0 {
+			add("error", "media_files_missing", "sim.media.add requires files: [path, ...]")
+		}
+		for _, file := range files {
+			if problem := lintFlowFile(file); problem != "" {
+				add("error", "media_file_missing", problem)
+			}
+		}
+	case "sim.push":
+		payload := step.Params["payload"]
+		if payload == "" {
+			add("error", "push_payload_missing", "sim.push requires payload: path to a JSON file with an aps object")
+		} else if problem := lintFlowFile(payload); problem != "" {
+			add("error", "push_payload_missing", problem)
+		}
 	case "exec":
 		if !cfg.AllowShell {
 			add("error", "exec_requires_allow_shell", "exec steps require allow_shell: true in .mav/config.yaml")
@@ -250,4 +274,17 @@ func statusBarParamsIn(params map[string]string) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// lintFlowFile checks a file a step will hand to the simulator. Only a path
+// the loader already made absolute (relative to the flow) is checked: a bound
+// one is the run's to resolve, and a relative one was never resolved.
+func lintFlowFile(path string) string {
+	if isFlowBinding(path) || !filepath.IsAbs(path) {
+		return ""
+	}
+	if info, err := os.Stat(path); err != nil || info.IsDir() {
+		return path + " is not a file"
+	}
+	return ""
 }

@@ -58,6 +58,10 @@ func (d *Driver) Provides(target drivers.Target) drivers.CapabilitySet {
 		drivers.CapAppearance,
 		drivers.CapStatusBar,
 		drivers.CapSystemLanguage,
+		drivers.CapPermissions,
+		drivers.CapKeychainReset,
+		drivers.CapMediaAdd,
+		drivers.CapPush,
 	)
 }
 
@@ -178,7 +182,8 @@ func statusBarOverrideArgs(spec drivers.StatusBarSpec) []string {
 // fallback for screenshots (axe is preferred).
 func (d *Driver) Cost(c drivers.Capability, _ drivers.Target) int {
 	switch c {
-	case drivers.CapBoot, drivers.CapLocale, drivers.CapInstall, drivers.CapLaunch, drivers.CapUninstall, drivers.CapVideo, drivers.CapLogStream, drivers.CapAppearance, drivers.CapStatusBar, drivers.CapSystemLanguage:
+	case drivers.CapBoot, drivers.CapLocale, drivers.CapInstall, drivers.CapLaunch, drivers.CapUninstall, drivers.CapVideo, drivers.CapLogStream, drivers.CapAppearance, drivers.CapStatusBar, drivers.CapSystemLanguage,
+		drivers.CapPermissions, drivers.CapKeychainReset, drivers.CapMediaAdd, drivers.CapPush:
 		return 0
 	case drivers.CapScreenshot:
 		return 80
