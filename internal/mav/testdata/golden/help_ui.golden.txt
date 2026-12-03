@@ -7,7 +7,7 @@ Usage:
   mav ui tap --x X --y Y
   mav ui tap --text TEXT [--prefer-driver auto|axe]
   mav ui tap --value VALUE
-  mav ui type TEXT [--prefer-driver auto|axe]
+  mav ui type TEXT [--delay-per-char 100ms] [--prefer-driver auto|axe]
   mav ui erase [--id ID | --text TEXT | --value VALUE | --find "..." | --focused true]
   mav ui hideKeyboard
   mav ui swipe [--direction up|down|left|right]

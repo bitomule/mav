@@ -558,7 +558,7 @@ Selects a physical iOS device and switches target_kind to device.
   mav ui tap --x X --y Y
   mav ui tap --text TEXT [--prefer-driver auto|axe]
   mav ui tap --value VALUE
-  mav ui type TEXT [--prefer-driver auto|axe]
+  mav ui type TEXT [--delay-per-char 100ms] [--prefer-driver auto|axe]
   mav ui erase [--id ID | --text TEXT | --value VALUE | --find "..." | --focused true]
   mav ui hideKeyboard
   mav ui swipe [--direction up|down|left|right]
@@ -616,7 +616,7 @@ Prefer accessibility ids. Use coordinates only when the tree is insufficient and
 --text also reaches the controls of web content the tree cannot see (web views, Safari, sign-in sheets) when the tree has no match; see mav help ui web.
 `
 	case "ui type":
-		return "Usage: mav ui type TEXT | --stdin | --file PATH [--prefer-driver auto|axe]\n"
+		return "Usage: mav ui type TEXT [--delay-per-char 100ms] | --stdin | --file PATH [--prefer-driver auto|axe]\n"
 	case "ui erase":
 		return "Usage: mav ui erase [--id ID | --text TEXT | --value VALUE | --find \"...\" | --focused true]\n\nUses AXe 2 on simulators and physical devices and verifies the field emptied by reading the tree.\n"
 	case "ui hideKeyboard":
@@ -3973,7 +3973,19 @@ func (c CLI) appendCurrentCommand(command string, result CommandResult) {
 }
 
 func (c CLI) uiType(ctx context.Context, opts GlobalOptions, cfg Config, args []string) error {
+	args, delayValue, delayPresent := splitTypeDelayFlag(args)
+	var delayPerChar time.Duration
+	if delayPresent {
+		parsed, delayErr := parseTypeDelay(delayValue)
+		if delayErr != nil {
+			return Fail("type_delay_invalid", map[string]string{"error": delayErr.Error(), "usage": typeDelayFlag + " 100ms"}).Write(c.Stdout)
+		}
+		delayPerChar = parsed
+	}
 	if hasFlag(args, "--spec") || hasFlag(args, "--stdin") || hasFlag(args, "--file") {
+		if delayPresent {
+			return Fail("type_delay_invalid", map[string]string{"error": typeDelayFlag + " applies to TEXT given on the command line, not to --spec, --stdin or --file"}).Write(c.Stdout)
+		}
 		if handled, e := c.tryNativeUI(ctx, opts, cfg, "type", args); handled {
 			return e
 		}
@@ -4028,7 +4040,18 @@ func (c CLI) uiType(ctx context.Context, opts GlobalOptions, cfg Config, args []
 	if !ok {
 		return Fail("tool_missing", map[string]string{"tool": "axe"}).Write(c.Stdout)
 	}
-	if err := td.Type(ctx, target, drivers.TextSpec{Text: text, Selector: drivers.ElementSelector{ID: selector.ID}}); err != nil {
+	spec := drivers.TextSpec{Text: text, Selector: drivers.ElementSelector{ID: selector.ID}}
+	charsSent := len(text)
+	if delayPerChar > 0 {
+		sent, typeErr := typeWithDelay(ctx, td, target, spec, delayPerChar, sleepContext)
+		if typeErr != nil {
+			if driver.ID() == "axe" {
+				return c.automationFailure(typeErr)
+			}
+			return Fail("ui_type_failed", map[string]string{"stderr": firstLine(typeErr.Error()), "chars_sent": strconv.Itoa(sent)}).Write(c.Stdout)
+		}
+		charsSent = sent
+	} else if err := td.Type(ctx, target, spec); err != nil {
 		if driver.ID() == "axe" {
 			return c.automationFailure(err)
 		}
@@ -4036,8 +4059,11 @@ func (c CLI) uiType(ctx context.Context, opts GlobalOptions, cfg Config, args []
 	}
 	fields := map[string]string{
 		"chars":      strconv.Itoa(len(text)),
-		"chars_sent": strconv.Itoa(len(text)),
+		"chars_sent": strconv.Itoa(charsSent),
 		"driver":     driver.ID(),
+	}
+	if delayPerChar > 0 {
+		fields["delay_per_char"] = delayPerChar.String()
 	}
 	return c.writeFastPathResult(ctx, cfg, args, "ui.type", fields)
 }
@@ -6817,6 +6843,9 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 		// params fallback would resurrect "text" (the content to type) as a
 		// tap target here.
 		args := append([]string{text}, selectorCLIArgs(step.Where)...)
+		if delay := strings.TrimSpace(step.Params["delayPerChar"]); delay != "" {
+			args = append(args, typeDelayFlag, delay)
+		}
 		cfg, cfgErr := c.mustLoadConfig()
 		if cfgErr != nil {
 			return flowStepTargetFailure(step, cfgErr)
