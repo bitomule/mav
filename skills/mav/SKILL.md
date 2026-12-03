@@ -681,6 +681,13 @@ Use `mav run` for feature verification evidence where the tested behavior
 needs taps, waits, logs, crash checks, or assertions. Keep the recording window
 around the behavior rather than the whole setup path.
 
+Use `mav run flows/ --include-tags smoke --exclude-tags flaky
+--continue-on-failure --junit report.xml` to run a folder of flows (each in its
+own process and run) filtered by the `tags:` list at the top of a flow. Without
+`--continue-on-failure` the suite stops after the first failure; `--junit` writes
+a JUnit report even when it fails. A suite that selects no flow fails with
+`suite_empty`.
+
 For off-screen elements, use `scrollUntil` in a MAV flow or `mav ui scrollUntil`
 manually before tapping:
 

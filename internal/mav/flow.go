@@ -16,6 +16,9 @@ import (
 type Flow struct {
 	Name   string               `yaml:"name"`
 	Params map[string]FlowParam `yaml:"params,omitempty"`
+	// Tags label the flow for `mav run <dir> --include-tags/--exclude-tags`.
+	// They select flows in a suite and change nothing about how one runs.
+	Tags []string `yaml:"tags,omitempty"`
 	// Inputs is the closed set of values this flow may type. Declared by
 	// whoever wrote the flow, so that a step can name one (`text: {from: ...}`)
 	// or let the model name one (`text: {ask: ...}`) without anything the
@@ -265,6 +268,7 @@ func ParseFlow(data []byte) (Flow, error) {
 	var raw struct {
 		Version any                  `yaml:"version,omitempty"`
 		Name    string               `yaml:"name"`
+		Tags    []string             `yaml:"tags,omitempty"`
 		Params  map[string]FlowParam `yaml:"params,omitempty"`
 		Inputs  map[string]string    `yaml:"inputs,omitempty"`
 		Steps   []yaml.Node          `yaml:"steps"`
@@ -274,7 +278,11 @@ func ParseFlow(data []byte) (Flow, error) {
 	if err := decoder.Decode(&raw); err != nil {
 		return Flow{}, err
 	}
-	flow := Flow{Name: raw.Name, Params: raw.Params, Inputs: raw.Inputs}
+	tags, err := normalizeFlowTags(raw.Tags)
+	if err != nil {
+		return Flow{}, err
+	}
+	flow := Flow{Name: raw.Name, Tags: tags, Params: raw.Params, Inputs: raw.Inputs}
 	if len(raw.Steps) == 0 {
 		return Flow{}, fmt.Errorf("flow_steps_missing")
 	}
