@@ -6057,6 +6057,7 @@ func substituteExecBindingsInCondition(condition FlowCondition, bindings flowExe
 	condition.Bounds = selector.Bounds
 	condition.Near = selector.Near
 	condition.ParentOf = selector.ParentOf
+	condition.Inside = selector.Inside
 	return condition, nil
 }
 
@@ -6087,6 +6088,13 @@ func substituteBindingsInSelector(selector Selector, bindings flowExecBindings) 
 			return Selector{}, subErr
 		}
 		selector.ParentOf = &parent
+	}
+	if selector.Inside != nil {
+		inside, subErr := substituteBindingsInSelector(*selector.Inside, bindings)
+		if subErr != nil {
+			return Selector{}, subErr
+		}
+		selector.Inside = &inside
 	}
 	return selector, nil
 }

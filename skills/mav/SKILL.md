@@ -1300,6 +1300,9 @@ only for debugging MAV itself.
 - Prefer an action fast path when the next observation is known:
   `mav ui tap --id save --wait-id detailView --wait-timeout 5s --observe delta`.
 - Use typed `where` selectors and combine predicates to make actions unique.
+- Scope a selector to a container with `inside: { id: ... }` (an ancestor
+  matches the nested selector); `parentOf` is the inverse. Example:
+  `assert: { not: { textRegex: "^iphone.*", inside: { id: SearchBar.input } } }`.
 - Pass flow inputs with `mav run flow.yaml --param name=value`.
 - Run a flow on exact targets with repeated `--target` and limit concurrency
   with `--jobs`.
