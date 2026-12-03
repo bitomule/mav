@@ -190,7 +190,7 @@ func (c CLI) Run(ctx context.Context, args []string) error {
 	}
 	// Flow syntax, including retired commands, is checked before VM setup or
 	// matrix target preparation. It must be diagnosable without device tools.
-	if rest[0] == "run" && len(rest) > 1 {
+	if rest[0] == "run" && len(rest) > 1 && !isSuiteInvocation(rest[1:]) {
 		if _, err := LoadFlow(rest[1]); err != nil {
 			return Fail("flow_invalid", map[string]string{"error": err.Error()}).Write(c.Stdout)
 		}
@@ -621,7 +621,7 @@ Prefer accessibility ids. Use coordinates only when the tree is insufficient and
 	case "ui scrollUntil":
 		return "Usage: mav ui scrollUntil --id ID [--direction up] [--max-swipes 5]\n"
 	case "run":
-		return "Usage:\n  mav run flow.yaml [--param name=value]\n  mav run flow.yaml --run RUN_ID\n  mav run flow.yaml --skip-build\n  mav run flow.yaml --target UDID --target \"Exact Name\" [--jobs N]\n\n--skip-build applies to every open step in the flow: the launch recipe's build is skipped, app_path/install/launch still run. Build once, then run the whole matrix (one invocation per language) without rebuilding.\n"
+		return "Usage:\n  mav run flow.yaml [--param name=value]\n  mav run flows/ [more.yaml ...] [--include-tags a,b] [--exclude-tags c] [--continue-on-failure] [--junit report.xml]\n  mav run flow.yaml --run RUN_ID\n  mav run flow.yaml --skip-build\n  mav run flow.yaml --target UDID --target \"Exact Name\" [--jobs N]\n\n--skip-build applies to every open step in the flow: the launch recipe's build is skipped, app_path/install/launch still run. Build once, then run the whole matrix (one invocation per language) without rebuilding.\n"
 	case "time":
 		return "Usage:\n  mav time freeze --at 2032-01-15T10:00:00Z\n  mav time travel --by +8d\n  mav time scale --factor 60\n  mav time status\n  mav time reset\n"
 	case "debug":
@@ -5670,6 +5670,9 @@ func (c CLI) recordTargetCommandFailure(ctx context.Context, run RunState, flowN
 func (c CLI) runFlow(ctx context.Context, opts GlobalOptions, args []string) error {
 	if len(args) == 0 {
 		return Fail("flow_missing", map[string]string{"usage": "mav run flow.yaml"}).Write(c.Stdout)
+	}
+	if isSuiteInvocation(args) {
+		return c.runSuite(ctx, opts, args)
 	}
 	flow, err := LoadFlow(args[0])
 	if err != nil {

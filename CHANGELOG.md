@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+**`mav run` runs a folder of flows, filtered by tags, with a JUnit report.**
+
+```sh
+mav run flows/ --include-tags smoke --exclude-tags flaky \
+  --continue-on-failure --junit report.xml
+```
+
+Flows gain a top-level `tags:` list. Each selected flow runs as its own `mav run`
+process; the suite stops at the first failure unless `--continue-on-failure` is
+set, fails with `suite_empty` when nothing is selected, and always writes the
+JUnit report when `--junit` is given. Running one flow file is unchanged.
+
 ## v0.35.0
 
 **`mav goal` handles navigation and action objectives; `goto` is retired.**
