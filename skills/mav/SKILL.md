@@ -489,6 +489,45 @@ MAV starts it in a process group of its own and owns its lifetime:
   double-forks into a new session) escapes all of this; keep it in the
   foreground of its command or behind a wrapper that does.
 
+## Network mocks
+
+To run the app with no backend, record its traffic once and replay it. Put
+`network.mock` BEFORE `open` so launch requests are covered. Simulator only.
+
+```yaml
+- network.mock: { record: mocks/search.har }   # real backend, writes the HAR
+- open: {}
+```
+
+```yaml
+- network.mock: { replay: mocks/search.har }   # no backend; unrecorded -> 404
+- open: {}
+# options: unmatched: 503, strict: true, matchBody: true, ignoreParams: [ts]
+- network.mock.stop: {}                        # optional; the run end stops it
+```
+
+- Only the run's simulator's apps are intercepted (mitmproxy local mode on
+  that simulator's app folder); the app does not change. mav boots the
+  simulator and installs mitmproxy's certificate.
+- The recording replaces the named file only when the run passes; a failed
+  run leaves it in the run directory (`mock_recording` on the fail line).
+- Matching: method, scheme, host, port, path, query; body only with
+  `matchBody`; headers never. Equal requests get the recorded responses in
+  order, then the last again.
+- The result line has `mock_replayed` and `mock_unmatched`; `report.json`
+  has `network_mock`; the run dir has `network-mock.json` with the first
+  unrecorded requests. `strict: true` fails with `network_mock_unmatched`.
+  A replay that reached any server always fails with
+  `network_mock_not_hermetic`.
+- Refusals: `network_mock_unsupported` (device or macOS),
+  `network_mock_conflicts_capture` (with `network.start`),
+  `network_mock_redirector_unavailable` (approve mitmproxy's network
+  extension once in System Settings; retry if another mock just stopped).
+- Not covered: DNS (still the Mac's), WKWebView and background downloads
+  (other processes), SDKs that retry a recorded error in a loop.
+- Recordings keep tokens and cookies as they were: use test accounts and
+  clean the HAR before committing it.
+
 ## Evidence
 
 Use evidence when the user needs proof of verification:
