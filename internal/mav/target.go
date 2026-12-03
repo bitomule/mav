@@ -263,12 +263,14 @@ func (c CLI) resolveBootedSimulator() (string, string, error) {
 	if err != nil {
 		// No run to cache against (e.g. a standalone command before `mav
 		// open`); resolve fresh. This path is rare and never the hot loop.
-		return pickBootedSimulator(detectBootedSimulators(c.Runner))
+		return c.pickFreeBootedSimulator("")
 	}
 	if cache, ok := readBootedSimulatorCache(run); ok {
-		return cache.UDID, cache.Name, nil
+		if _, held := simulatorHeldByOtherRun(cache.UDID, c.Root, run.ID, c.currentRunID()); !held {
+			return cache.UDID, cache.Name, nil
+		}
 	}
-	udid, name, pickErr := pickBootedSimulator(detectBootedSimulators(c.Runner))
+	udid, name, pickErr := c.pickFreeBootedSimulator(run.ID)
 	if pickErr != nil {
 		// Deliberately not cached: an ambiguity is a property of the
 		// machine right now, not of this run, and it clears the moment
@@ -278,6 +280,26 @@ func (c CLI) resolveBootedSimulator() (string, string, error) {
 	}
 	writeBootedSimulatorCache(run, udid, name)
 	return udid, name, nil
+}
+
+// pickFreeBootedSimulator is pickBootedSimulator over the booted simulators
+// no other run holds. A simulator another run holds is not a candidate even
+// when it is the only one booted: "nothing named a simulator" never means
+// "take somebody else's".
+func (c CLI) pickFreeBootedSimulator(runID string) (string, string, error) {
+	free, err := filterHeldBootedSimulators(detectBootedSimulators(c.Runner), c.Root, runID, c.currentRunID())
+	if err != nil {
+		return "", "", err
+	}
+	return pickBootedSimulator(free)
+}
+
+// currentRunID is the run .mav/current-run names, or "".
+func (c CLI) currentRunID() string {
+	if run, err := LoadRun(c.Root, ""); err == nil {
+		return run.ID
+	}
+	return ""
 }
 
 // pickBootedSimulator turns the list of booted simulators into the one mav
@@ -388,6 +410,13 @@ func (c CLI) resolveConfigTarget(cfg *Config) (string, error) {
 	}
 	if cfg.SimulatorUDID != "" {
 		cfg.TargetSource = targetSourceConfig
+	} else if c.applyActiveRunSimulator(cfg) {
+		// The run already claimed its simulator. Re-running target_command
+		// or re-reading what is booted could only move it somewhere else
+		// mid-run -- the `mav ui tree` that read another simulator than the
+		// run it belonged to, and rewrote the run's target-command.json
+		// with that simulator's UDID.
+		return "", nil
 	}
 	warn, err := c.resolveConfigTargetCommand(cfg)
 	if err != nil {
@@ -420,6 +449,56 @@ func (c CLI) resolveConfigTarget(cfg *Config) (string, error) {
 		}
 	}
 	return warn, nil
+}
+
+// applyActiveRunSimulator points cfg at the simulator the resolving run
+// claimed, while the run still holds it (see activeRunSimulator).
+func (c CLI) applyActiveRunSimulator(cfg *Config) bool {
+	run, err := c.resolveRun("")
+	if err != nil {
+		return false
+	}
+	binding, ok := activeRunSimulator(run)
+	if !ok {
+		return false
+	}
+	// A command asking for another device (`mav open --device`, which
+	// resolves while the run it supersedes is still current) is routing a
+	// new choice through target_command, not continuing this run.
+	if asked := c.requestedDevice(); asked != readDeviceRequest(run) {
+		return false
+	}
+	c.renewBoundTargetCommand(*cfg, run, binding)
+	cfg.SimulatorUDID, cfg.SimulatorName = binding.UDID, binding.Name
+	cfg.TargetSource = binding.Source
+	if cfg.TargetSource == "" {
+		cfg.TargetSource = targetSourceRun
+	}
+	return true
+}
+
+// renewBoundTargetCommand keeps renewing what target_command leased while a
+// run holds the simulator it named. Before runs held their simulator, every
+// command re-ran target_command once its cache expired, and that renewed a
+// pool's TTL lease (simpool's `lease`) for a standalone session as a side
+// effect; a session that stopped asking would lose its slot to the pool. It
+// runs at the same cadence (once per cache TTL) and only as a ping: the run
+// keeps its simulator whatever the answer, a different answer is logged as
+// the keepalive logs it, and the cache records the simulator the run uses.
+func (c CLI) renewBoundTargetCommand(cfg Config, run RunState, binding runSimulatorBinding) {
+	command := strings.TrimSpace(cfg.TargetCommand)
+	if binding.Source != targetSourceTargetCommand || command == "" || c.Runner == nil {
+		return
+	}
+	if _, fresh := readTargetCommandCache(run); fresh {
+		return
+	}
+	timeout, err := targetCommandTimeoutFor(cfg)
+	if err != nil {
+		timeout = defaultTargetCommandTimeout
+	}
+	c.pingTargetCommandKeepAlive(run, cfg.Root, command, timeout, binding.UDID)
+	writeTargetCommandCache(run, binding.UDID, binding.Name, "", readDeviceRequest(run))
 }
 
 // deviceTargetSource distinguishes a physical device pinned in the config
@@ -608,6 +687,10 @@ func targetCommandWarnText(err error) string {
 	if errors.As(err, &ambErr) {
 		return ambErr.message()
 	}
+	var heldErr *bootedSimulatorHeldError
+	if errors.As(err, &heldErr) {
+		return heldErr.message()
+	}
 	return err.Error()
 }
 
@@ -650,6 +733,10 @@ func (c CLI) failTargetCommand(err error) error {
 	var ambErr *ambiguousBootedError
 	if errors.As(err, &ambErr) {
 		return FailCode(codes.AmbiguousBootedSimulator, ambErr.fields()).Write(c.Stdout)
+	}
+	var heldErr *bootedSimulatorHeldError
+	if errors.As(err, &heldErr) {
+		return FailCode(codes.BootedSimulatorHeld, heldErr.fields()).Write(c.Stdout)
 	}
 	return Fail("target_command_failed", map[string]string{"error": err.Error(), "fallback": "none"}).Write(c.Stdout)
 }
@@ -890,6 +977,22 @@ func (c CLI) staleSimulatorTargetRetry(cfg Config) (retried Config, previousUDID
 	}
 	previousUDID = cfg.SimulatorUDID
 	invalidateTargetCommandCache(run)
+	// The bound simulator is proven gone (the caller checked it is not
+	// booted), so resolution below must ask again instead of handing the
+	// run's binding straight back. The binding is set aside, not dropped:
+	// the run keeps its lock on the old simulator until a new one is
+	// actually secured, and gets its binding back if the retry fails (a
+	// simulator that was only briefly not booted stays the run's).
+	binding, wasBound := readRunSimulatorBinding(run)
+	wasBound = wasBound && binding.UDID == previousUDID
+	if wasBound {
+		_ = os.Remove(runSimulatorPath(run))
+	}
+	restore := func() {
+		if wasBound {
+			bindRunSimulator(run, binding.UDID, binding.Name, binding.Source)
+		}
+	}
 	fresh, err := LoadConfig(c.Root)
 	if err != nil {
 		return Config{}, "", false
@@ -899,10 +1002,23 @@ func (c CLI) staleSimulatorTargetRetry(cfg Config) (retried Config, previousUDID
 		// Retrying did not produce a usable target either. ok=false leaves
 		// the caller reporting the original dispatch failure, which is the
 		// one the operator was already looking at.
+		restore()
 		return Config{}, "", false
 	}
 	if fresh.SimulatorUDID == "" || fresh.SimulatorUDID == previousUDID {
+		restore()
 		return Config{}, "", false
+	}
+	if wasBound {
+		// Claim the new simulator before anything is dispatched to it,
+		// under the same rule as the first claim, held by the session's
+		// worker when there is one; only then let go of the old one.
+		holder := runHolderPID(run, 0)
+		if err := acquireRunSimulator(fresh.SimulatorUDID, fresh.SimulatorName, fresh.TargetSource, run, c.Root, holder, false); err != nil {
+			restore()
+			return Config{}, "", false
+		}
+		releaseRunSimulatorLock(previousUDID, run)
 	}
 	return fresh, previousUDID, true
 }
