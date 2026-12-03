@@ -9396,9 +9396,29 @@ const execShellWaitDelay = 5 * time.Second
 // write end and never writes to it, the shell gets the read end as fd 3
 // (ExtraFiles), and reading it blocks for exactly as long as MAV lives. The
 // kernel closes MAV's descriptors however MAV dies, SIGKILL included, and the
-// read returns EOF immediately. The shell then SIGKILLs its own process
-// group -- which Setpgid made its own alone, so this can never reach MAV or
+// read returns EOF immediately. The watchdog then SIGKILLs the step's process
+// group -- which Setpgid made the step's alone, so this can never reach MAV or
 // anything else.
+//
+// It keeps sending that SIGKILL until the group is empty, because one is not
+// enough: macOS can skip a member that is in the middle of fork() when a
+// signal goes to its whole group. A shell polling with `sleep 0.05` forks
+// twenty times a second, and so does a make starting compilers. Measured with
+// one kill against TestExecStepShellDoesNotSurviveMav: 16 of 150 shells
+// outlived MAV that way, against 0 of 150 with the same shell sitting in one
+// long sleep, which never forks. That is also why the watchdog is no longer a
+// member of the group it kills: the first kill would end it along with
+// everything it reached, and nobody would be left to send the second. `set
+// -m` starts it in a process group of its own, and `set +m` turns job control
+// off again before the step's command runs, so whatever the command starts
+// stays in the step's group as before. The loop stops when `kill` fails, which
+// is when nothing is left in the group: the pgid cannot be handed to anyone
+// else while a member still holds it, so the loop never signals a stranger.
+//
+// The same loop backs up reapProcessGroup when the step ends normally: MAV
+// closes its end of the pipe right after reaping, so a member that the reap
+// missed in the middle of fork() still gets killed, and on an empty group the
+// first kill fails and the watchdog just exits.
 //
 // A pipe rather than polling `kill -0 $PPID`, which was the first shape of
 // this fix and does not hold: `kill -0` succeeds on a zombie, and a parent
@@ -9413,7 +9433,10 @@ const execShellWaitDelay = 5 * time.Second
 // it out of the job table, so a command ending in a bare `wait` does not wait
 // for a watchdog that outlives it by design.
 func watchParentShell(command string) string {
-	return `{ read -r -u 3 _; kill -KILL -$$; } >/dev/null 2>&1 & disown` + "\n" + command
+	return "set -m\n" +
+		`{ read -r -u 3 _; while kill -KILL -$$; do sleep 0.1; done; } >/dev/null 2>&1 &` + "\n" +
+		"set +m; disown\n" +
+		command
 }
 
 // killProcessGroup asks a process group started with Setpgid to stop. Signals

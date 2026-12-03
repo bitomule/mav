@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -161,5 +162,85 @@ func TestExecStepShellDoesNotSurviveMav(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Fatalf("exec step's shell (pid %d) outlived the mav process that started it; it is now reparented to launchd, polling forever for %s", shellPID, never)
+	t.Fatalf("exec step's shell (pid %d) outlived the mav process that started it; it is now reparented to launchd, polling forever for %s\nits process group:\n%s", shellPID, never, processGroupListing(shellPID))
+}
+
+// processGroupListing is `ps` limited to one process group and the children
+// of its leader, so a failure shows who is still there: the shell, its
+// watchdog (in a group of its own), and whatever the shell was forking.
+func processGroupListing(pgid int) string {
+	out, err := exec.Command("ps", "-axo", "pid=,ppid=,pgid=,stat=,command=").Output()
+	if err != nil {
+		return "ps: " + err.Error()
+	}
+	id := strconv.Itoa(pgid)
+	var b strings.Builder
+	b.WriteString("  PID  PPID  PGID STAT COMMAND\n")
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) >= 3 && (f[0] == id || f[1] == id || f[2] == id) {
+			b.WriteString(line + "\n")
+		}
+	}
+	return b.String()
+}
+
+// TestExecStepWatchdogLivesOutsideTheStepsGroup pins what lets the watchdog
+// retry. A signal to a whole process group can skip a member that is in the
+// middle of fork(), so one SIGKILL from the watchdog leaves a polling shell or
+// a make alive often enough to matter; see watchParentShell. The watchdog has
+// to keep killing until the group is empty, and it can only do that from
+// outside the group, or its first kill ends it too. It also has to be gone
+// once a step ends normally: a watchdog outside the group is no longer
+// reaped with it, so one that stayed would leak a process per step.
+func TestExecStepWatchdogLivesOutsideTheStepsGroup(t *testing.T) {
+	cli, run := execStepCLI(t)
+	listing := filepath.Join(run.Dir, "ps.txt")
+	shellPIDPath := filepath.Join(run.Dir, "shell.pid")
+	fields, err := cli.execFlowShell(context.Background(), run, 1, map[string]string{
+		"cmd":     "echo $$ > '" + shellPIDPath + "'; ps -axo pid=,ppid=,pgid=,command= > '" + listing + "'",
+		"timeout": "10s",
+	})
+	if err != nil {
+		t.Fatalf("step failed: err=%v fields=%v", err, fields)
+	}
+	shellPID, err := readPID(shellPIDPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(listing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var children strings.Builder
+	for _, line := range strings.Split(string(data), "\n") {
+		if f := strings.Fields(line); len(f) >= 4 && f[1] == strconv.Itoa(shellPID) {
+			children.WriteString(line + "\n")
+		}
+	}
+	watchdog := 0
+	for _, line := range strings.Split(children.String(), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 || !strings.Contains(line, "read -r -u 3") {
+			continue
+		}
+		if f[2] == strconv.Itoa(shellPID) {
+			t.Fatalf("watchdog %s is in the step's process group %d; its first kill would end it before it could retry\nchildren of the shell:\n%s", f[0], shellPID, children.String())
+		}
+		if watchdog, err = strconv.Atoi(f[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if watchdog == 0 {
+		t.Fatalf("no watchdog among the children of shell %d:\n%s", shellPID, children.String())
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if !processAlive(watchdog) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = syscall.Kill(watchdog, syscall.SIGKILL)
+	t.Fatalf("watchdog %d outlived the step it guarded; every exec step would now leak one", watchdog)
 }
