@@ -1,6 +1,7 @@
 package mav
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -58,9 +59,27 @@ func TestNetworkMockRecordsThenReplaysWithTheBackendDown(t *testing.T) {
 		t.Fatalf("recording not saved: %v", err)
 	}
 
-	// The backend goes away; the replay must not need it.
+	// The backend goes away; the replay must not need it. A tripwire takes
+	// its address and counts every connection anything opens to it.
+	addr := backend.Listener.Addr().String()
 	backend.Close()
 	hitsAfterRecording := hits.Load()
+	tripwire, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("tripwire on %s: %v", addr, err)
+	}
+	defer tripwire.Close()
+	var tripped atomic.Int32
+	go func() {
+		for {
+			conn, err := tripwire.Accept()
+			if err != nil {
+				return
+			}
+			tripped.Add(1)
+			_ = conn.Close()
+		}
+	}()
 
 	replay := func(t *testing.T, strict bool) (map[string]string, error, map[string]int) {
 		run, cli, stop := mockIntegrationRun(t)
@@ -77,7 +96,10 @@ func TestNetworkMockRecordsThenReplaysWithTheBackendDown(t *testing.T) {
 			}
 		}
 		// ts is ignored, so a new timestamp still matches the recording.
-		if status, _ := proxyGet(t, proxy, base+"/search?q=shoes&ts=999"); status != 200 {
+		// Through a CONNECT tunnel, because then the proxy knows the server
+		// before any request, as it does for every connection in local
+		// mode: this is where the default eager strategy would connect.
+		if status := tunnelGet(t, proxy, addr, "/search?q=shoes&ts=999"); status != 200 {
 			t.Fatalf("replay /search with another ts: status %d", status)
 		}
 		status, _ := proxyGet(t, proxy, base+"/never-recorded")
@@ -116,8 +138,8 @@ func TestNetworkMockRecordsThenReplaysWithTheBackendDown(t *testing.T) {
 			t.Fatalf("requests = %q, want %q", fields["requests"], want)
 		}
 	})
-	if hits.Load() != hitsAfterRecording {
-		t.Fatalf("the backend was hit during replay")
+	if hits.Load() != hitsAfterRecording || tripped.Load() != 0 {
+		t.Fatalf("the replay connected to the backend's address %d times", tripped.Load())
 	}
 }
 
@@ -165,4 +187,30 @@ func proxyGet(t *testing.T, proxy, target string) (int, map[string]any) {
 	body := map[string]any{}
 	_ = json.NewDecoder(resp.Body).Decode(&body)
 	return resp.StatusCode, body
+}
+
+// tunnelGet sends one plain HTTP request through a CONNECT tunnel.
+func tunnelGet(t *testing.T, proxy, hostport, path string) int {
+	t.Helper()
+	proxyURL, _ := url.Parse(proxy)
+	conn, err := net.DialTimeout("tcp", proxyURL.Host, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", hostport, hostport)
+	reader := bufio.NewReader(conn)
+	established, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+	if err != nil || established.StatusCode != 200 {
+		t.Fatalf("CONNECT %s: %v %v", hostport, established, err)
+	}
+	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", path, hostport)
+	resp, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatalf("GET %s through the tunnel: %v", path, err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return resp.StatusCode
 }
