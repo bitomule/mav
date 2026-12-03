@@ -164,6 +164,9 @@ type flowStepPayload struct {
 	// A single spelling on purpose: the clearState/clear-state doublet
 	// above is debt there is no reason to repeat.
 	SkipBuild      bool            `yaml:"skipBuild"`
+	Permissions    flowPermissions `yaml:"permissions"`
+	Files          []string        `yaml:"files"`
+	Payload        string          `yaml:"payload"`
 	Fixture        string          `yaml:"fixture"`
 	Network        bool            `yaml:"network"`
 	Focused        string          `yaml:"focused"`
@@ -464,6 +467,11 @@ func parseFlowStepNode(node yaml.Node) (FlowStep, error) {
 	}
 	if payload.SkipBuild {
 		params["skipBuild"] = "true"
+	}
+	put("permissions", payload.Permissions.Spec)
+	put("payload", payload.Payload)
+	if len(payload.Files) > 0 {
+		params["files"] = joinFlowFiles(payload.Files)
 	}
 	if payload.Fixture != "" {
 		params["fixture"] = payload.Fixture
@@ -859,6 +867,7 @@ func isSupportedFlowAction(action string) bool {
 		"doubleTap", "drag", "dragPath", "toggle", "press",
 		"app.list", "app.kill", "openURL", "location.set", "location.reset", "clipboard.copy", "clipboard.read",
 		"sim.appearance", "sim.statusbar.set", "sim.statusbar.clear", "sim.language.set", "sim.hinge", "sim.heal",
+		"sim.keychain.clear", "sim.media.add", "sim.push", "sim.memoryWarning",
 		"time.freeze", "time.travel", "time.scale", "time.status", "time.reset",
 		"debug.attach", "debug.wait", "debug.break", "debug.eval", "debug.step", "debug.detach",
 		"delay", "sleep", "wait", "assert", "assertCount", "waitUntil", "scrollUntil", "capture", "extract", "verify",
@@ -890,6 +899,7 @@ func expandFlowStepEnv(step FlowStep, baseDir string, env map[string]string, sta
 		}
 		step.Params[key] = expanded
 	}
+	resolveSimDataStepPaths(&step, baseDir)
 	where, err := expandSelectorEnv(step.Where, env)
 	if err != nil {
 		return FlowStep{}, err

@@ -43,7 +43,7 @@ func (d *Driver) Provides(target drivers.Target) drivers.CapabilitySet {
 	if target.Kind == drivers.KindMac {
 		return drivers.NewSet()
 	}
-	return drivers.NewSet(
+	set := drivers.NewSet(
 		drivers.CapTreeAX,
 		drivers.CapCoordTap,
 		drivers.CapSwipe,
@@ -58,6 +58,12 @@ func (d *Driver) Provides(target drivers.Target) drivers.CapabilitySet {
 		drivers.CapOpenURL,
 		drivers.CapLocation,
 	)
+	if target.Kind == drivers.KindSim {
+		for _, c := range simulatorDataCapabilities {
+			set.Add(c)
+		}
+	}
+	return set
 }
 
 func (d *Driver) ListApps(ctx context.Context, target drivers.Target) (string, error) {

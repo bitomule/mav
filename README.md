@@ -870,6 +870,10 @@ crashes
 sim.appearance
 sim.statusbar.set
 sim.statusbar.clear
+sim.keychain.clear
+sim.media.add
+sim.push
+sim.memoryWarning
 network.start
 network.stop
 network.status
@@ -1173,6 +1177,10 @@ mav sim language get
 mav sim language set --language fr-FR
 mav sim hinge open
 mav sim heal
+mav sim keychain clear
+mav sim media add fixtures/photo.jpg fixtures/clip.mov
+mav sim push --payload fixtures/push.json [--bundle com.example.app]
+mav sim memory-warning
 ```
 
 You can also pass simulator selection flags to `mav open`:
@@ -1180,6 +1188,71 @@ You can also pass simulator selection flags to `mav open`:
 ```bash
 mav open --device "iPhone 17 Pro Max" --ios 26 --locale es_ES --language es
 ```
+
+### App permissions
+
+A flow that is not testing a permission prompt should never meet one. `open`
+grants permissions after it installs the app (so a `clearState` reinstall
+does not wipe them) and before it runs the fixture and launches the app:
+
+```bash
+mav open --clear-state --permissions notifications=allow,location=always,photos=allow
+mav open --permissions all
+```
+
+```yaml
+- open: { clearState: true, permissions: { notifications: allow, location: always, camera: allow } }
+- open: { permissions: all }
+```
+
+| Service | Values | Driver |
+|---|---|---|
+| `notifications`, `camera` | `allow`, `unset` | idb (`idb approve` / `idb revoke`) |
+| `location` | `always`, `inuse` (or `allow`), `deny`, `unset` | simctl privacy |
+| `photos` | `allow`, `add`, `deny`, `unset` | simctl privacy |
+| `contacts` | `allow`, `limited`, `deny`, `unset` | simctl privacy |
+| `calendar`, `media-library`, `microphone`, `motion`, `reminders`, `siri` | `allow`, `deny`, `unset` | simctl privacy |
+
+`deny` stores a refusal without a prompt, and `unset` brings back the prompt
+for the next use. Notifications and camera take no `deny`: `idb revoke` brings
+the prompt back instead of storing a refusal (measured on an iOS 26.4
+simulator), and no other tool can deny them. `all` grants every simctl service, plus notifications and
+camera through idb. `xcrun simctl privacy` has no notifications or camera
+service, which is why those two need idb (`mav setup --install deps`
+installs it). The whole set is routed before anything runs: a request that
+needs idb when idb is missing fails with
+`permissions_driver_missing service=notifications next="mav setup --install idb"`
+before anything is installed, granted or launched. The ok line reports
+`permissions=<canonical spec>` and `permissions_drivers=<service>:<driver>,...`.
+This works on simulators only: on a physical device the result is
+`permissions_unsupported_on_device`. `--permissions` cannot be combined with
+`--no-relaunch`.
+
+### Keychain, media, push and memory warnings
+
+```yaml
+- sim.keychain.clear: {}                                  # the keychain survives clearState
+- sim.media.add: { files: [fixtures/photo.jpg] }          # photos, videos, vCard contacts
+- sim.push: { payload: fixtures/push.json }               # bundle defaults to bundle_id
+- sim.memoryWarning: {}
+```
+
+Paths are relative to the flow file. Each step goes through the router, and
+its record names the driver that ran it:
+
+| Step | Driver | Fallback |
+|---|---|---|
+| `sim.keychain.clear` | `xcrun simctl keychain reset` | `idb clear-keychain` |
+| `sim.media.add` | `xcrun simctl addmedia` | `idb add-media` |
+| `sim.push` | `xcrun simctl push` | `idb notification send` |
+| `sim.memoryWarning` | `idb simulate-memory-warning` | — |
+
+AXe 2 stays the driver for the tree, taps, typing and gestures. idb is only
+routed the surfaces it alone covers. `mav doctor` reports the driver for each
+of these surfaces (`sim_permissions_driver`, `sim_notification_permission_driver`,
+`sim_camera_permission_driver`, `sim_keychain_driver`, `sim_media_driver`,
+`sim_push_driver`, `sim_memory_warning_driver`), or `missing` together with
+`sim_data_next`.
 
 ### Xcode 27: Device Hub
 
