@@ -741,6 +741,23 @@ flow spellings. `open: { skipBuild: true }` skips the launch recipe's `build`
 step for that one step; `mav run flow.yaml --skip-build` skips it for every
 `open` step in the flow. See **Reusing a build across runs** below.
 
+An `open` step can also launch the app with its own arguments and environment,
+including a value an earlier step produced:
+
+```yaml
+- exec: { cmd: "./get-token.sh", out: session }
+- open:
+    args: ["-skipOnboarding", "-authToken", "${exec.session.token}"]
+    env: { API_BASE_URL: "http://localhost:8080" }
+```
+
+`args` (a list, one entry per argument, no shell splitting) go after the
+recipe's own; `env` is layered over the recipe's `NAME=value` prefix, the step
+winning. Values are literal after `${exec.…}`/`${params.…}`/`${env.…}` are
+resolved. They apply to that step only, are recorded by name/count and never by
+value, and need MAV to launch through its driver (otherwise
+`open_launch_extras_unsupported`). Only `open` takes them.
+
 `mav ui hideKeyboard` dispatches through baguette on simulator and returns
 `hide_keyboard_unsupported_on_device` on a physical device.
 
