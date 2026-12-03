@@ -637,13 +637,38 @@ only some prompts appear:
       - delay: 500ms
 ```
 
+Use `repeat` for a fixed number of passes instead of unrolling steps. `times` is
+1-1000 or a binding such as `${params.n}` (a binding may be `0`); `do` cannot
+contain `open` or `exec`, and a failing child stops at that iteration
+(`iteration=`, `child_step=`, `child_action=` on the fail line):
+
+```yaml
+- repeat:
+    times: 3
+    do:
+      - tap: { id: next_page }
+      - delay: 300ms
+```
+
+`when` also branches on bound values: `equals` / `notEquals` take exactly two
+strings (a binding and a literal), compared exactly. A missing binding fails the
+step. With comparisons alone `when` never reads the screen; combined with
+`visible`/`text`/`id`/`value`/`any`, both must hold:
+
+```yaml
+- exec: { cmd: ./scripts/check-item.sh, out: item }
+- when: { equals: ["${exec.item.exists}", "false"] }
+  do:
+    - tap: { id: create_item }
+```
+
 An optional step that fails is skipped, not done. The run still passes, but the
 pass line carries `skipped=N` and `skipped_steps=<step>:<action>`, the trail
 records that step as `status: skipped` with the reason in `error`, and
 `run.json` lists it. Read those before believing a green run did everything the
 flow says.
 
-`skipped=N` always counts top-level steps. A `when` or `whileNotVisible` step
+`skipped=N` always counts top-level steps. A `when`, `whileNotVisible` or `repeat` step
 that skipped an optional child inside its `do:` block reports that separately,
 as `skipped_children=N` on its own step record, and its `executed=N` counts
 only the children that actually ran.

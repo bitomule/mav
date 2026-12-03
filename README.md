@@ -839,6 +839,7 @@ wait
 waitUntil
 when
 whileNotVisible
+repeat
 include
 assert
 capture
@@ -947,6 +948,47 @@ visible, or until `timeout` expires:
     do:
       - tap: { id: dismiss_button, optional: true }
       - delay: 500ms
+```
+
+Use `repeat` for a fixed number of passes. MAV runs the `do` block `times`
+times in order, so a flow no longer has to unroll "do this three times" by hand.
+`times` is a whole number from 1 to 1000, or a binding such as `${params.n}` (a
+binding may be `0`, which runs nothing). `do` blocks cannot contain `open` or
+`exec`, and a child that fails stops the loop at that iteration:
+
+```yaml
+- repeat:
+    times: 3
+    do:
+      - tap: { id: next_page }
+      - delay: 300ms
+```
+
+The step line reports `iterations` and `executed`, and the trail records every
+child as `repeat.<action>` with its `iteration`. A failure carries
+`iteration`, `child_step` and `child_action`. Optional children that were
+skipped are counted in `skipped_children`, as in `when`.
+
+`when` can also branch on a value an earlier step bound, not only on the screen.
+`equals` and `notEquals` each take exactly two strings, usually a binding and a
+literal. Values are compared exactly (case and whitespace included), and a
+binding that does not exist fails the step instead of comparing as empty. When a
+`when` has only comparisons it never reads the accessibility tree; when it also
+names something visible (`visible`, `text`, `id`, `value`, `any`), both must
+hold:
+
+```yaml
+- exec:
+    cmd: ./scripts/check-item.sh
+    out: item
+- when: { equals: ["${exec.item.exists}", "false"] }
+  do:
+    - tap: { id: create_item }
+- when:
+    notEquals: ["${vars.mode}", "skip"]
+    visible: { id: banner }
+  do:
+    - tap: { id: banner }
 ```
 
 Use `include` to compose reusable sub-flows. The included file path is resolved

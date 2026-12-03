@@ -25,6 +25,17 @@ conditions and in `--where-json`.
 - assert: { not: { textRegex: "^iphone.*", inside: { id: SearchBar.input } } }
 ```
 
+**Flow control: counted `repeat` and value conditions on `when`.**
+
+- `repeat: { times: N, do: [...] }` runs a block a fixed number of times
+  (1-1000, or a binding such as `${params.n}`, which may be `0`). The trail
+  records each child as `repeat.<action>` with its `iteration`.
+- `when` accepts `equals` and `notEquals` (two strings each) to branch on a value
+  bound by `exec` or `extract`, for example
+  `when: { equals: ["${exec.item.exists}", "false"] }`. A `when` with only
+  comparisons never reads the screen; combined with a screen condition, both
+  must hold.
+
 ## v0.35.0
 
 **`mav goal` handles navigation and action objectives; `goto` is retired.**
