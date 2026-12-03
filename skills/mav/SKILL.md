@@ -40,7 +40,11 @@ and a report without it starts with a guess.
 ## AXe 2 automation
 
 MAV requires AXe 2.0.4+ for iOS; AXe 1 is rejected with upgrade instructions.
-`mav setup --install deps` installs AXe; idb and Baguette are optional.
+`mav setup --install deps` installs AXe 2, Baguette and idb, and upgrades any of
+them below mav's floor (`upgraded=<tool>`; `setup_failed ... floor=<version>`
+when the upgrade does not reach it). `preferred_ui_driver` is obsolete: doctor
+reports `config_deprecated=preferred_ui_driver`; drivers are routed by
+capability and cost, and `--prefer-driver` picks one for a single command.
 
 Use native MAV commands for AXe 2 features: `ui key`, `keySequence`, `keyCombo`,
 `touch`, `draw`, `slider`, `gesture`, `batch`, `turn`; `settings`; `location
@@ -198,6 +202,16 @@ entirely.
    `scripts/mav-app-path`, and standard Bazel/Xcode/Tuist shapes.
 3. If the validation needs a specific simulator, runtime, or locale, use
    `mav sim list`, then `mav sim select --device ... --ios ... --locale ... --language ...`.
+   To keep permission prompts out of a flow, grant them on open:
+   `mav open --clear-state --permissions notifications=allow,location=always`
+   or `open: { permissions: { notifications: allow } }` / `permissions: all`.
+   They are granted after install and before launch. Notifications and camera
+   go through idb (`allow|unset` only; nothing can deny them); the rest go through `simctl privacy`.
+   Without idb, the result is `permissions_driver_missing` and nothing is
+   granted. `sim.keychain.clear`, `sim.media.add { files }`,
+   `sim.push { payload }` and `sim.memoryWarning` (idb) cover the keychain,
+   the media library, push payloads and memory warnings; `mav sim
+   keychain|media|push|memory-warning` do the same from the command line.
    For App Store screenshots, `mav sim appearance light|dark` and
    `mav sim statusbar set --preset appstore` control the simulator's appearance
    and status bar; see **App Store Screenshots** below.

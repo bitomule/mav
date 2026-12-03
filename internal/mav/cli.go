@@ -47,6 +47,11 @@ type CLI struct {
 	// run is one line away from using.
 	keepVM bool
 
+	// permissions are granted by the launch recipe between install and
+	// launch (see applyPermissions). Like skipBuild they ride on the CLI so
+	// the recipe needs no new parameter.
+	permissions *permissionPlan
+
 	// skipBuild reuses the artifact the launch recipe's build step would
 	// have produced. It lives on the CLI, not on open's args, because `mav
 	// run --skip-build` has to reach every `open` step the flow dispatches,
@@ -448,7 +453,10 @@ command you run when the target is broken.
 	case "setup":
 		return `Usage:
   mav setup [--non-interactive]
-  mav setup --install axe idb baguette simtime lldb-dap cua-driver axcli mitmproxy vm
+  mav setup --install deps|axe idb baguette simtime lldb-dap cua-driver axcli mitmproxy vm
+
+  deps  AXe 2, baguette and idb: every simulator driver. Each is checked
+        against mav's floor after install and upgraded when it is below.
 
 Without --install it configures the project, interactively unless --non-interactive.
 With --install it installs tools and configures nothing.
@@ -474,7 +482,13 @@ With --install it installs tools and configures nothing.
   mav sim language get
   mav sim hinge [closed|open|flat] [--angle DEG] [--duration S]
   mav sim heal [--force]
+  mav sim keychain clear
+  mav sim media add FILE [FILE...]
+  mav sim push --payload FILE [--bundle BUNDLE_ID]
+  mav sim memory-warning
 `
+	case "sim keychain", "sim media", "sim push", "sim memory-warning":
+		return simDataUsage
 	case "sim hinge":
 		return simHingeUsage + "\n"
 	case "sim heal":
@@ -521,7 +535,9 @@ Selects a physical iOS device and switches target_kind to device.
 `
 	case "open":
 		return `Usage:
-  mav open [--device NAME] [--ios VERSION] [--udid UDID] [--locale LOCALE] [--language LANG] [--clear-state] [--fixture NAME] [--time-control] [--skip-build] [--no-relaunch] [--force]
+  mav open [--device NAME] [--ios VERSION] [--udid UDID] [--locale LOCALE] [--language LANG] [--clear-state] [--fixture NAME] [--permissions SPEC] [--time-control] [--skip-build] [--no-relaunch] [--force]
+
+--permissions grants app permissions after install and before launch, so the app never shows their prompts. SPEC is all, or service=value pairs separated by commas: notifications=allow,location=always,photos=allow,camera=allow. Services: calendar, camera, contacts, location, media-library, microphone, motion, notifications, photos, reminders, siri. Values: allow, deny, unset; location also always|inuse, contacts limited, photos add. notifications and camera go through idb (allow|unset only: idb revoke brings the prompt back, nothing stores a refusal); the rest through simctl privacy. Simulator only.
 
 --skip-build reuses the app the launch recipe's build step already produced. app_path, install and launch still run; only the build is skipped. If no built app is there, it fails with build_skipped_app_missing instead of your build system's own error.
 --no-relaunch reuses the app already running on the selected target. It starts or reuses a MAV run without executing the launch recipe.
@@ -736,6 +752,11 @@ func (c CLI) doctor(ctx context.Context, opts GlobalOptions) error {
 	}
 	tools := caps.Tools
 	fields := caps.fields()
+	c.addSimDataDoctorFields(ctx, cfg, fields)
+	if len(cfg.DeprecatedKeys) > 0 {
+		fields["config_deprecated"] = strings.Join(cfg.DeprecatedKeys, ",")
+		fields["config_deprecated_next"] = "remove it from .mav/config.yaml, or rerun mav setup to rewrite the file without it"
+	}
 	if tools["axe"] {
 		if issue, next := c.ResolveAXeIssue(ctx); issue != "" {
 			if targetKind(cfg) != drivers.KindMac {
@@ -929,6 +950,7 @@ func (c CLI) setup(ctx context.Context, opts GlobalOptions, args []string) error
 		return Fail("setup_install_missing", nil).Write(c.Stdout)
 	}
 	extra := map[string]string{}
+	var upgraded []string
 	commands := map[string][]string{
 		"axe":       {"brew", "install", "cameroncooke/axe/axe"},
 		"baguette":  {"brew", "install", "tddworks/tap/baguette"},
@@ -981,6 +1003,11 @@ func (c CLI) setup(ctx context.Context, opts GlobalOptions, args []string) error
 			if !ok {
 				return nil
 			}
+			if ok, lifted, err := c.ensureSetupFloor(ctx, opts, tool); err != nil || !ok {
+				return err
+			} else if lifted {
+				upgraded = append(upgraded, tool)
+			}
 			continue
 		}
 		if tool == "vm" {
@@ -1005,8 +1032,16 @@ func (c CLI) setup(ctx context.Context, opts GlobalOptions, args []string) error
 		if result.Err != nil {
 			return Fail("setup_failed", map[string]string{"tool": tool, "stderr": firstLine(result.Stderr)}).Write(c.Stdout)
 		}
+		if ok, lifted, err := c.ensureSetupFloor(ctx, opts, tool); err != nil || !ok {
+			return err
+		} else if lifted {
+			upgraded = append(upgraded, tool)
+		}
 	}
 	fields := map[string]string{"installed": strings.Join(tools, ",")}
+	if len(upgraded) > 0 {
+		fields["upgraded"] = strings.Join(upgraded, ",")
+	}
 	for key, value := range extra {
 		fields[key] = value
 	}
@@ -1052,10 +1087,6 @@ func (c CLI) setupLLDBDAP(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// setupCoreDeps is what `mav setup --install deps` installs: the required tool
-// every simulator and device command routes through.
-var setupCoreDeps = []string{"axe"}
-
 // trustBrewTap lets Homebrew 7 load a formula from a third-party tap, which it
 // refuses until the tap is trusted ("Refusing to load formula ... from
 // untrusted tap"). Asking mav to install the tool is the consent. An older
@@ -1078,6 +1109,9 @@ func (c CLI) trustBrewTap(ctx context.Context, opts GlobalOptions, cmd []string)
 }
 
 func (c CLI) setupIDB(ctx context.Context, opts GlobalOptions) (bool, error) {
+	if ok, err := c.requireIDBClientInstaller(); !ok {
+		return false, err
+	}
 	if _, err := c.Runner.LookPath("pipx"); err == nil {
 		python := ""
 		if _, err := c.Runner.LookPath("python3.12"); err == nil {
@@ -1226,9 +1260,6 @@ func (c CLI) promptSetupConfig(cfg Config) (Config, error) {
 	if cfg.LogCategory, err = c.promptString(prompts, reader, "log_category", cfg.LogCategory); err != nil {
 		return cfg, err
 	}
-	if cfg.PreferredUIDriver, err = c.promptString(prompts, reader, "preferred_ui_driver", cfg.PreferredUIDriver); err != nil {
-		return cfg, err
-	}
 	cfg.AllowShell, err = c.promptBool(prompts, reader, "allow_shell", cfg.AllowShell)
 	if err != nil {
 		return cfg, err
@@ -1337,9 +1368,17 @@ func displayPromptDefault(value string) string {
 
 func (c CLI) sim(ctx context.Context, opts GlobalOptions, args []string) error {
 	if len(args) == 0 {
-		return Fail("sim_command_missing", map[string]string{"usage": "mav sim list|select|boot|appearance|statusbar|language|hinge|heal"}).Write(c.Stdout)
+		return Fail("sim_command_missing", map[string]string{"usage": "mav sim list|select|boot|appearance|statusbar|language|hinge|heal|keychain|media|push|memory-warning"}).Write(c.Stdout)
 	}
 	switch args[0] {
+	case "keychain":
+		return c.simKeychain(ctx, args[1:])
+	case "media":
+		return c.simMedia(ctx, args[1:])
+	case "push":
+		return c.simPush(ctx, args[1:])
+	case "memory-warning":
+		return c.simMemoryWarning(ctx, args[1:])
 	case "displays", "shutdown":
 		return c.automationCommand(ctx, opts, args[0], args[1:])
 	case "hinge":
@@ -1899,6 +1938,10 @@ func (c CLI) open(ctx context.Context, opts GlobalOptions, args []string) error 
 			}
 		}
 	}
+	permissions, permissionsOK, err := c.parseOpenPermissions(flagValue(args, "--permissions"), noRelaunch)
+	if !permissionsOK {
+		return err
+	}
 	c = c.withSkipBuild(hasFlag(args, "--skip-build"))
 	c.resolveConfigTools(&cfg)
 	if err := c.requireAXe2(ctx, cfg); err != nil {
@@ -1927,6 +1970,15 @@ func (c CLI) open(ctx context.Context, opts GlobalOptions, args []string) error 
 		if lock, locked := simulatorLockedByOther(cfg.SimulatorUDID, c.Root); locked {
 			return Fail("sim_locked", map[string]string{"udid": cfg.SimulatorUDID, "run": lock.RunID, "project": lock.Project, "next": "select another simulator or rerun with --force"}).Write(c.Stdout)
 		}
+	}
+	var permissionDrivers map[string]string
+	if permissions != nil {
+		used, ok, err := c.checkOpenPermissions(ctx, cfg, permissions)
+		if !ok {
+			return err
+		}
+		permissionDrivers = used
+		c.permissions = permissions
 	}
 	// A run bound via withRun (i.e. this open is a step inside a flow that
 	// already allocated its own run) is authoritative: open neither reads
@@ -2060,6 +2112,10 @@ func (c CLI) open(ctx context.Context, opts GlobalOptions, args []string) error 
 	}
 	if fixture != "" {
 		fields["fixture"] = fixture
+	}
+	if permissions != nil {
+		fields["permissions"] = permissions.spec
+		fields["permissions_drivers"] = permissionDriverField(permissionDrivers)
 	}
 	if c.vmRun != nil && c.vmRun.resigned {
 		fields["resigned"] = "adhoc"
@@ -6618,7 +6674,7 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 		return fields, err
 
 	case "open":
-		args := flowArgs(step.Params, "--device", "device", "--ios", "ios", "--udid", "udid", "--locale", "locale", "--language", "language", "--fixture", "fixture")
+		args := flowArgs(step.Params, "--device", "device", "--ios", "ios", "--udid", "udid", "--locale", "locale", "--language", "language", "--fixture", "fixture", "--permissions", "permissions")
 		if step.Params["clearState"] == "true" {
 			args = append(args, "--clear-state")
 		}
@@ -6993,6 +7049,9 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 	case "sim.hinge":
 		err := c.withStdout(io.Discard).sim(ctx, GlobalOptions{}, append([]string{"hinge"}, hingeFlowArgs(step.Params)...))
 		return copyParams(step.Params), outputErr(err, "hinge_failed")
+	case "sim.keychain.clear", "sim.media.add", "sim.push", "sim.memoryWarning":
+		fields, _, err := c.executeSimDataFlowStep(ctx, step)
+		return fields, err
 	case "sim.heal":
 		args := []string{"heal"}
 		if step.Params["force"] == "true" {

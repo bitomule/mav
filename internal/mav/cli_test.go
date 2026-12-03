@@ -641,7 +641,8 @@ func TestSetupNonInteractiveSkipsPrompts(t *testing.T) {
 func TestSetupInteractiveAcceptsCustomValues(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, filepath.Join(root, "BUILD.bazel"), `ios_application(name = "DemoApp", bundle_id = "com.example.demo")`)
-	input := "\n\n\ncom.custom.bundle\n" + strings.Repeat("\n", 10) + "make custom-build\n"
+	// One answer per prompt: preferred_ui_driver is no longer asked.
+	input := "\n\n\ncom.custom.bundle\n" + strings.Repeat("\n", 9) + "make custom-build\n"
 	var out bytes.Buffer
 	var stderr bytes.Buffer
 	cli := CLI{Runner: fakeRunner{tools: map[string]bool{"bazelisk": true}}, Stdin: strings.NewReader(input), Root: root, Stdout: &out, Stderr: &stderr}
@@ -838,7 +839,7 @@ func TestSetupInstallsBaguette(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	runner := &sequenceRecordingRunner{tools: map[string]bool{"brew": true}}
+	runner := &sequenceRecordingRunner{tools: map[string]bool{"brew": true, "baguette": true}}
 	cli := CLI{Runner: runner, Root: root, Stdout: &out, Stderr: &bytes.Buffer{}}
 	if err := cli.Run(context.Background(), []string{"setup", "--install", "baguette"}); err != nil {
 		t.Fatal(err)

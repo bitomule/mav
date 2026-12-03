@@ -50,8 +50,9 @@ returns compact output the next turn can parse:
 - AXe 2 provides iOS trees, semantic and coordinate input, keyboard input,
   gestures, screenshots and video on simulators and real iPhones/iPads.
 - CoreDevice installs, launches and terminates apps on physical devices.
-- Baguette remains optional for the simulator system tree, keyboard dismissal,
-  and W3C input. idb remains an optional driver for logs and crash retrieval.
+- Baguette serves the simulator system tree, keyboard dismissal, W3C input and
+  input healing. idb serves device logs and crash retrieval. `mav setup
+  --install deps` installs both next to AXe 2.
 - Simulator lifecycle and logs use simctl; crash checks read DiagnosticReports.
 - Simulator and macOS network evidence goes through mitmproxy HAR capture.
 - macOS accessibility tree, window capture, taps, and typing go through cua-driver;
@@ -361,11 +362,15 @@ decided and what was deliberately left out.
 - Go, for development builds.
 - AXe **2.0.4 or newer**, required for iOS targets. AXe 1 is rejected with an
   upgrade command; there is no compatibility layer. Homebrew installs AXe as a
-  dependency of mav. Use `mav setup --install deps` to install or upgrade it.
-- Baguette **0.2.1 or newer**, optional for the simulator system UI tree,
-  keyboard dismissal, W3C input and input healing.
-- idb **1.6.4 or newer**, optional for device logs/crash retrieval or an
-  explicitly selected alternative driver. It is not an AXe 2 dependency.
+  dependency of mav. AXe 2 stays the driver for the tree, taps, typing and
+  gestures.
+- Baguette **0.2.1 or newer**, for the simulator system UI tree, keyboard
+  dismissal, W3C input and input healing.
+- idb (client and `idb_companion` **1.6.4 or newer**), for device logs and
+  crash retrieval. The router never picks it over AXe 2 for the tree: on the
+  same screen AXe 2 read 27 labels and idb 20.
+
+`mav setup --install deps` installs all three.
 
 - cua-driver, for macOS targets: accessibility tree, window capture, taps, and
   typing. Install with `mav setup --install cua-driver`.
@@ -402,16 +407,30 @@ Existing explicit choices in `.mav/config.yaml` are preserved. Use
 `mav setup --non-interactive` for CI/scripts.
 
 ```bash
-mav setup --install deps            # AXe 2, the required iOS dependency
+mav setup --install deps            # AXe 2, baguette and idb: every simulator driver
 ```
 
 `mav setup --install idb` installs `fb-idb` with pipx (Python 3.12/3.13),
-replacing an older one, and `facebook/fb/idb-companion` with Homebrew. AXe and
-Baguette come from Homebrew (`cameroncooke/axe/axe` and `tddworks/tap/baguette`).
-Homebrew 7 refuses formulae from third-party taps until they are trusted, so
-setup runs `brew trust --tap` for each tap first; asking mav to install the tool
-is the consent. `brew install` upgrades a formula that is installed but outdated,
-so rerunning setup is how an old install gets over the floors.
+replacing an older one, and `facebook/fb/idb-companion` with Homebrew. Without
+pipx it fails with `next="brew install pipx python@3.12, ..."` instead of
+installing the companion alone. AXe and Baguette come from Homebrew
+(`cameroncooke/axe/axe` and `tddworks/tap/baguette`). Homebrew 7 refuses
+formulae from third-party taps until they are trusted, so setup runs
+`brew trust --tap` for each tap first; asking mav to install the tool is the
+consent.
+
+After installing each tool, setup checks it with the same probe every command
+runs. A tool still below mav's floor (an old formula `brew install` left in
+place, for example with `HOMEBREW_NO_INSTALL_UPGRADE` set) gets an explicit
+`brew upgrade`, and the result says `upgraded=<tool>`. If it is still below the
+floor, setup fails with `setup_failed tool=<tool> floor=<version>` and the
+command to run, instead of reporting ok.
+
+`preferred_ui_driver` is no longer part of `.mav/config.yaml`: the router
+always picked drivers by capability, health and cost, and never read it. A
+config that still has it loads; `mav doctor` reports
+`config_deprecated=preferred_ui_driver`, and the next `mav setup` rewrites the
+file without it. Use `--prefer-driver` to choose a driver for one command.
 `mav setup --install cua-driver` runs the upstream install script
 (`curl -fsSL https://cua.ai/driver/install.sh | bash`); the binary it installs lives
 inside `/Applications/CuaDriver.app`. axcli comes from `bitomule/tap/axcli`.
@@ -852,6 +871,10 @@ crashes
 sim.appearance
 sim.statusbar.set
 sim.statusbar.clear
+sim.keychain.clear
+sim.media.add
+sim.push
+sim.memoryWarning
 network.start
 network.stop
 network.status
@@ -1196,6 +1219,10 @@ mav sim language get
 mav sim language set --language fr-FR
 mav sim hinge open
 mav sim heal
+mav sim keychain clear
+mav sim media add fixtures/photo.jpg fixtures/clip.mov
+mav sim push --payload fixtures/push.json [--bundle com.example.app]
+mav sim memory-warning
 ```
 
 You can also pass simulator selection flags to `mav open`:
@@ -1203,6 +1230,71 @@ You can also pass simulator selection flags to `mav open`:
 ```bash
 mav open --device "iPhone 17 Pro Max" --ios 26 --locale es_ES --language es
 ```
+
+### App permissions
+
+A flow that is not testing a permission prompt should never meet one. `open`
+grants permissions after it installs the app (so a `clearState` reinstall
+does not wipe them) and before it runs the fixture and launches the app:
+
+```bash
+mav open --clear-state --permissions notifications=allow,location=always,photos=allow
+mav open --permissions all
+```
+
+```yaml
+- open: { clearState: true, permissions: { notifications: allow, location: always, camera: allow } }
+- open: { permissions: all }
+```
+
+| Service | Values | Driver |
+|---|---|---|
+| `notifications`, `camera` | `allow`, `unset` | idb (`idb approve` / `idb revoke`) |
+| `location` | `always`, `inuse` (or `allow`), `deny`, `unset` | simctl privacy |
+| `photos` | `allow`, `add`, `deny`, `unset` | simctl privacy |
+| `contacts` | `allow`, `limited`, `deny`, `unset` | simctl privacy |
+| `calendar`, `media-library`, `microphone`, `motion`, `reminders`, `siri` | `allow`, `deny`, `unset` | simctl privacy |
+
+`deny` stores a refusal without a prompt, and `unset` brings back the prompt
+for the next use. Notifications and camera take no `deny`: `idb revoke` brings
+the prompt back instead of storing a refusal (measured on an iOS 26.4
+simulator), and no other tool can deny them. `all` grants every simctl service, plus notifications and
+camera through idb. `xcrun simctl privacy` has no notifications or camera
+service, which is why those two need idb (`mav setup --install deps`
+installs it). The whole set is routed before anything runs: a request that
+needs idb when idb is missing fails with
+`permissions_driver_missing service=notifications next="mav setup --install idb"`
+before anything is installed, granted or launched. The ok line reports
+`permissions=<canonical spec>` and `permissions_drivers=<service>:<driver>,...`.
+This works on simulators only: on a physical device the result is
+`permissions_unsupported_on_device`. `--permissions` cannot be combined with
+`--no-relaunch`.
+
+### Keychain, media, push and memory warnings
+
+```yaml
+- sim.keychain.clear: {}                                  # the keychain survives clearState
+- sim.media.add: { files: [fixtures/photo.jpg] }          # photos, videos, vCard contacts
+- sim.push: { payload: fixtures/push.json }               # bundle defaults to bundle_id
+- sim.memoryWarning: {}
+```
+
+Paths are relative to the flow file. Each step goes through the router, and
+its record names the driver that ran it:
+
+| Step | Driver | Fallback |
+|---|---|---|
+| `sim.keychain.clear` | `xcrun simctl keychain reset` | `idb clear-keychain` |
+| `sim.media.add` | `xcrun simctl addmedia` | `idb add-media` |
+| `sim.push` | `xcrun simctl push` | `idb notification send` |
+| `sim.memoryWarning` | `idb simulate-memory-warning` | — |
+
+AXe 2 stays the driver for the tree, taps, typing and gestures. idb is only
+routed the surfaces it alone covers. `mav doctor` reports the driver for each
+of these surfaces (`sim_permissions_driver`, `sim_notification_permission_driver`,
+`sim_camera_permission_driver`, `sim_keychain_driver`, `sim_media_driver`,
+`sim_push_driver`, `sim_memory_warning_driver`), or `missing` together with
+`sim_data_next`.
 
 ### Xcode 27: Device Hub
 
