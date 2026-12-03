@@ -405,7 +405,8 @@ mavLog.notice("MAV_LOG key=SettingsReached")
 streams. Do not use Swift `print` for MAV validation probes.
 
 Native MAV flows may include project-local shell assertions when the repo has
-`allow_shell: true` in `.mav/config.yaml`:
+`allow_shell: true` in `.mav/config.yaml` (without it `exec` fails with
+`shell_not_allowed`):
 
 ```yaml
 - exec: { cmd: "grep -F 'MAV_LOG key=SettingsReached' $MAV_LOGS", contains: SettingsReached, timeout: 5s }

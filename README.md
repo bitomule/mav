@@ -769,6 +769,9 @@ steps:
   - type: "Search text"
   - type: { text: "user@example.com" }
   - erase: { focused: true }
+  - erase: { characters: 3 }        # exactly 3 backspaces in the focused field
+  - press: enter                    # also backspace, tab, escape, space; home/lock/volume_up/volume_down stay hardware buttons
+  - wait: { textRegex: "^Order #\\d+", timeout: 5s }   # textContains, textStartsWith and valueContains work too
   - hideKeyboard: {}
   - delay: 500ms
   - when: { visible: { text: Continue } }
@@ -1100,7 +1103,8 @@ For trusted project-local shell assertions, opt in through `.mav/config.yaml`:
 allow_shell: true
 ```
 
-Then use an `exec` step:
+`exec` steps are refused with `shell_not_allowed` (and `mav flow lint` reports
+`exec_requires_allow_shell`) until this is set. Then use an `exec` step:
 
 ```yaml
 - exec: { cmd: "grep -F 'MAV_LOG key=SettingsReached' $MAV_LOGS", contains: SettingsReached, timeout: 5s }
