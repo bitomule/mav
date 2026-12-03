@@ -2559,6 +2559,11 @@ func (c CLI) uiTree(ctx context.Context, opts GlobalOptions, cfg Config, args []
 		return nil
 	}
 	if isEmptyAXTree(result.Stdout) {
+		if stuck := c.confirmStuckAXTree(ctx, cfg, driver); stuck != nil {
+			fields := stuck.fields()
+			fields["recovered"] = strconv.FormatBool(recovered)
+			return Fail(axTreeStuckCode, fields).Write(c.Stdout)
+		}
 		return Fail("ui_tree_empty", map[string]string{"driver": driver, "reason": "simulator_accessibility_unavailable", "recovered": strconv.FormatBool(recovered)}).Write(c.Stdout)
 	}
 	state := c.observeUITree(cfg, result.Stdout, driver, true)
@@ -3768,6 +3773,11 @@ func (c CLI) writeFastPathResult(ctx context.Context, cfg Config, args []string,
 						}
 					}
 					diagnostics["candidates"] = strings.Join(candidates, ",")
+				}
+				if len(lastElements) == 0 {
+					if stuck := c.diagnoseStuckAXTree(ctx, cfg); stuck != nil {
+						return postInputFailure(axTreeStuckCode, mergeAXTreeStuckFields(diagnostics, stuck)).Write(c.Stdout)
+					}
 				}
 				return postInputFailure("wait_timeout", diagnostics).Write(c.Stdout)
 			}
@@ -5264,6 +5274,9 @@ func (c CLI) uiWait(ctx context.Context, opts GlobalOptions, cfg Config, args []
 				fields[key] = raw
 			}
 		}
+		if extra := axTreeStuckFields(err); extra != nil {
+			return Fail(axTreeStuckCode, mergeAXTreeStuckFields(fields, err)).Write(c.Stdout)
+		}
 		for key, raw := range c.webContentFields(ctx, cfg, []string{text, value}) {
 			fields[key] = raw
 		}
@@ -6479,7 +6492,7 @@ func (c CLI) executeFlowAfter(ctx context.Context, run RunState, after *FlowAfte
 			all = append(all, FlowCondition{Stable: true})
 		}
 		if err := c.waitForConditionSet(ctx, params, after.Wait.Any, all, after.Wait.Not, "auto"); err != nil {
-			return fields, err
+			return mergeAXTreeStuckFields(fields, err), err
 		}
 		fields["wait"] = "ok"
 	}
@@ -6873,7 +6886,7 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 			all = append(all, flowConditionFromSelector(step.Where))
 		}
 		err := c.waitForConditionSet(ctx, step.Params, nil, all, step.Not, prefer)
-		fields := copyParams(step.Params)
+		fields := mergeAXTreeStuckFields(copyParams(step.Params), err)
 		for k, v := range c.waitTimeoutWebFields(ctx, err, step.Params, all, step.Not) {
 			fields[k] = v
 		}
@@ -6884,7 +6897,7 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 			all = append(all, flowConditionFromSelector(step.Where))
 		}
 		err := c.waitForConditionSet(ctx, step.Params, step.Any, all, step.Not, prefer)
-		return map[string]string{"conditions": strconv.Itoa(len(step.Any))}, err
+		return mergeAXTreeStuckFields(map[string]string{"conditions": strconv.Itoa(len(step.Any))}, err), err
 	case "assertCount":
 		return c.assertFlowCount(ctx, step, prefer)
 	case "scrollUntil":
@@ -7766,7 +7779,7 @@ func (c CLI) waitForConditionSet(ctx context.Context, params map[string]string, 
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("wait_timeout")
+			return c.stuckWaitError(ctx)
 		}
 		time.Sleep(250 * time.Millisecond)
 	}

@@ -45,6 +45,9 @@ func (c CLI) uiFind(ctx context.Context, opts GlobalOptions, cfg Config, args []
 		return Fail("ui_tree_failed", map[string]string{"stderr": firstLine(described.Result.Stderr)}).Write(c.Stdout)
 	}
 	if isEmptyAXTree(described.Result.Stdout) {
+		if stuck := c.confirmStuckAXTree(ctx, cfg, described.Driver); stuck != nil {
+			return Fail(axTreeStuckCode, stuck.fields()).Write(c.Stdout)
+		}
 		return Fail("ui_tree_empty", map[string]string{
 			"driver": described.Driver,
 			"reason": "simulator_accessibility_unavailable",
