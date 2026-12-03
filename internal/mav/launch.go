@@ -190,6 +190,15 @@ func (c CLI) runLaunchRecipe(ctx context.Context, cfg Config, run RunState, clea
 			}
 		}
 	}
+	// Permissions go after install, because a clearState reinstall would
+	// wipe them, and before launch, because simctl privacy terminates an app
+	// that is running and a prompt the app already showed is too late.
+	if !c.permissions.empty() {
+		if result := c.applyPermissions(ctx, cfg, run, c.permissions); result.Err != nil {
+			step := launchStep{Name: "permissions"}
+			return appPath, &step, result, warn
+		}
+	}
 	// The fixture goes here, between install and launch, and it is no
 	// accident: the app's container already exists (the install just
 	// created it) and the app has not started yet, so nothing has its
