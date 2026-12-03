@@ -253,9 +253,14 @@ func (p *backgroundProcess) startWatchdog() error {
 	}
 	defer shellEnd.Close()
 	// TERM first, as stop() does, so a recording proxy still gets to write
-	// what it holds when MAV is SIGKILLed; KILL for whatever ignores it.
+	// what it holds when MAV is SIGKILLed; KILL for whatever ignores it. KILL
+	// until the group is empty, not once: a group signal can skip a member
+	// that is in the middle of fork() (see watchParentShell), and nothing
+	// else is left to retry once MAV is gone. kill fails only when the group
+	// has no member left, so the loop never reaches a reused pgid.
 	watchdog := exec.Command("/bin/sh", "-c", fmt.Sprintf(
-		"read -r _ <&3; kill -TERM -- -%[1]d 2>/dev/null || exit 0; sleep 2; kill -KILL -- -%[1]d 2>/dev/null", p.pgid))
+		"read -r _ <&3; kill -TERM -- -%[1]d 2>/dev/null || exit 0; sleep 2; "+
+			"while kill -KILL -- -%[1]d 2>/dev/null; do sleep 0.1; done", p.pgid))
 	watchdog.ExtraFiles = []*os.File{shellEnd}
 	watchdog.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := watchdog.Start(); err != nil {

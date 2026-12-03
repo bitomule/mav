@@ -51,6 +51,15 @@ recipe's; variables are layered over the recipe's, the step winning. The trail
 records names and counts, never values. Needs a driver launch; a shell-wrapper
 launch recipe fails with `open_launch_extras_unsupported`.
 
+**An exec step no longer outlives a `mav` that was killed mid-step.**
+
+When `mav run` died with SIGKILL, the step's watchdog sent one SIGKILL to the
+step's process group, and macOS can skip a member that is in the middle of
+`fork()`. A shell polling with `sleep`, or a `make` starting compilers, then kept
+running under launchd. The watchdog now runs outside the step's group and
+repeats the SIGKILL until the group is empty; a background `exec` helper's
+watchdog repeats its final SIGKILL the same way.
+
 ## v0.35.0
 
 **`mav goal` handles navigation and action objectives; `goto` is retired.**
