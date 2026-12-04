@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.36.0
 
 **Network mocks: record the app's traffic once, replay it with no backend (#150).**
 
@@ -78,6 +78,90 @@ step's process group, and macOS can skip a member that is in the middle of
 running under launchd. The watchdog now runs outside the step's group and
 repeats the SIGKILL until the group is empty; a background `exec` helper's
 watchdog repeats its final SIGKILL the same way.
+
+**Grant the app's permissions on `open`, and four new simulator steps (#152, #160).**
+
+```sh
+mav open --clear-state --permissions notifications=allow,location=always,photos=allow
+```
+
+`--permissions` (and `open: { permissions: ... }` in a flow) grants after the
+install and before the launch, so the app never shows those prompts. `simctl
+privacy` covers the services it knows; idb covers notifications and camera, which
+take `allow` and `unset` but not `deny`. The whole set is checked before anything
+runs: without idb, `notifications=allow` fails with `permissions_driver_missing`.
+New steps and commands: `sim.keychain.clear`, `sim.media.add`, `sim.push`
+(simctl, idb as fallback) and `sim.memoryWarning` (idb only). `mav doctor` names
+the driver of each.
+
+**`mav setup --install deps` installs every simulator driver: AXe 2, baguette and idb.**
+
+After each install, setup checks the tool against mav's version floor, runs
+`brew upgrade` when it is below, and fails with `setup_failed` when it is still
+below. Installing idb without pipx fails and names the command to run, instead of
+installing the companion alone. `preferred_ui_driver` is gone: the router never
+read it. A config that has it still loads, and `mav doctor` reports
+`config_deprecated=preferred_ui_driver`.
+
+**An `exec` step can start a helper that lives until the run ends (#149).**
+
+`exec: { background: true, name: mock, port: 8080 }` (or `contains:` for text in
+its output) waits until the helper is ready, binds `${exec.mock.pid}` for later
+steps, and stops it at the end of the run, passed, failed or interrupted.
+`exec.stop: mock` stops it earlier. A helper that dies mid-run fails the run only
+at an explicit `exec.stop`; otherwise its exit is recorded in `commands.jsonl`.
+
+**`type` can pause between characters (#153).**
+
+`mav ui type "Kitchen table" --delay-per-char 100ms` (flow: `delayPerChar`) sends
+one character per driver call, for fields that fetch suggestions on every
+keystroke and lose characters. Without the option nothing changes. A value that
+is unreadable, negative or above 5s fails with `type_delay_invalid` before
+anything is typed.
+
+**`wait`, `waitUntil`, `scrollUntil` and `stable` read a fresh tree on every poll (#148).**
+
+Inside `mav run`, every poll after the first got back the tree the first poll
+stored, so a wait could time out on a screen that had already changed, and every
+screen was "stable". The first check still reuses the tree a previous read-only
+step left.
+
+**Web pages and sign-in sheets are reachable through AXe web refs (#156).**
+
+With AXe 2.1.0 or later, a `--text` tap (and `type --text`, flow `tap`/`type`)
+that misses in the native tree taps the one web control with that label, in a
+WKWebView, Safari, `SFSafariViewController` or an `ASWebAuthenticationSession`
+sheet. `mav ui web` lists the page's controls. The fallback never runs after
+input that may have been delivered, never for `--id` or `--value`, and two
+controls with one label fail with `selector_ambiguous`. A miss or a timeout on a
+screen with web content says how many controls it has.
+
+**A run claims its simulator, so another project cannot take it (#157).**
+
+`mav run` and `mav open` claim the simulator before they build, boot or launch,
+and release it when the run ends, however the simulator was chosen. Another
+project's live run gets `sim_locked` (`--force` still overrides). The booted
+fallback skips simulators other runs hold and fails with `booted_simulator_held`
+when all are held. Runs of the same project still share a simulator.
+
+**An empty tree after an XCUITest session is named, not a timeout (#161).**
+
+After an XCUITest runner, AXe and idb return an empty tree until the simulator
+reboots. Waits, asserts, `mav ui tree` and `mav ui find` now fail with
+`ax_tree_stuck_empty` when the tree is empty and the screen is not blank, with
+the exact reboot command for that simulator. A blank screen keeps the timeout.
+
+**Smaller Maestro parity fixes (#159).**
+
+- `wait`, `assert`, `assertCount` and `scrollUntil` take `textRegex`,
+  `textStartsWith`, `textContains` and `valueContains` directly.
+- `press: enter|return|backspace|delete|tab|escape|space` sends the key.
+- `erase: { characters: N }` sends N backspaces to the focused field.
+
+**`mav openURL` works on a physical device again.**
+
+CoreDevice read `--device` as an argument for the app because it came after the
+bundle id. Tool options now come first; the URL is passed unchanged.
 
 ## v0.35.0
 
