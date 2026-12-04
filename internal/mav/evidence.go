@@ -63,6 +63,7 @@ type ReportData struct {
 	VideoFrames        string               `json:"video_frames,omitempty"`
 	Logs               string               `json:"logs,omitempty"`
 	Network            NetworkEvidence      `json:"network,omitempty"`
+	NetworkMock        *networkMockSummary  `json:"network_mock,omitempty"`
 	Crashes            []string             `json:"crashes,omitempty"`
 	Commands           []string             `json:"commands,omitempty"`
 	Issues             []ReportIssue        `json:"issues,omitempty"`
@@ -223,6 +224,10 @@ func GenerateReport(run RunState) (string, error) {
 				Detail:   network.Issue,
 			})
 		}
+	}
+	if mock, ok := loadNetworkMockSummary(run); ok {
+		data.NetworkMock = &mock
+		data.Issues = append(data.Issues, networkMockReportIssues(mock)...)
 	}
 	crashDir := filepath.Join(run.Dir, "crashes")
 	if entries, err := os.ReadDir(crashDir); err == nil {

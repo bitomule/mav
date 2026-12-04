@@ -692,8 +692,10 @@ running proxy manually; mav does not bundle that flow.
 `
 	case "network start":
 		return "Usage: mav network start [--har PATH] [--port PORT] [--run RUN_ID]\n\nStarts a simulator HAR capture through mitmproxy.\n"
+	case "network mock":
+		return "Usage: mav network mock --record FILE | --replay FILE [--unmatched N] [--strict] [--match-body] [--ignore-params a,b] [--run RUN_ID]\n\nRecords the simulator app's traffic against its real backend into a HAR file,\nor answers it from one with no backend: an unrecorded request gets N (404)\nwithout going to the network. Stop it with mav network stop.\n"
 	case "network stop":
-		return "Usage: mav network stop [--run RUN_ID]\n\nStops the current HAR capture and summarizes the file.\n"
+		return "Usage: mav network stop [--run RUN_ID]\n\nStops the current HAR capture or network mock and summarizes it.\n"
 	case "network status":
 		return "Usage: mav network status [--har PATH] [--run RUN_ID] [--raw]\n"
 	default:
@@ -5897,6 +5899,10 @@ func (c CLI) runFlow(ctx context.Context, opts GlobalOptions, args []string) err
 				"outputs": flowVariableOutputs(bindings), "skipped": skipped,
 			}, "", "  ")
 			_ = os.WriteFile(filepath.Join(run.Dir, "run.json"), runData, 0o644)
+			mockFields, _ := c.finishNetworkMock(run, false)
+			for key, value := range mockFields {
+				failFields[key] = value
+			}
 			c.cleanupFailedFlow(ctx, run, failFields)
 			return Fail(err.Error(), failFields).Write(c.Stdout)
 		}
@@ -5906,6 +5912,10 @@ func (c CLI) runFlow(ctx context.Context, opts GlobalOptions, args []string) err
 			skipped = append(skipped, strconv.Itoa(index+1)+":"+step.Action)
 		}
 		appendFlowStep(run, index+1, step.Action, elapsed, status, fields)
+	}
+	mockFields, mockErr := c.finishNetworkMock(run, true)
+	if mockErr != nil {
+		return c.failFlowOnNetworkMock(ctx, run, flow, mockFields, mockErr, start)
 	}
 	for _, step := range flow.Steps {
 		if step.Action == "open" && step.Params["timeControl"] == "true" && step.Params["preserve"] != "true" {
@@ -5933,6 +5943,9 @@ func (c CLI) runFlow(ctx context.Context, opts GlobalOptions, args []string) err
 	}
 	if len(outputs) > 0 {
 		fields["outputs"] = filepath.Join(run.Dir, "outputs.json")
+	}
+	for key, value := range mockFields {
+		fields[key] = value
 	}
 	// Re-publish current-run now that the run is fully done (already
 	// published on entry above; see that comment). Reasserts ownership of
@@ -7065,6 +7078,10 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 		args = append(args, "--run", run.ID)
 		err := c.withStdout(io.Discard).networkStart(ctx, GlobalOptions{}, args)
 		return copyParams(step.Params), outputErr(err, "network_start_failed")
+	case "network.mock":
+		return c.startNetworkMock(ctx, run, step.Params)
+	case "network.mock.stop":
+		return c.stopNetworkMock(run, true)
 	case "network.stop":
 		err := c.withStdout(io.Discard).networkStop(ctx, GlobalOptions{}, []string{"--run", run.ID})
 		return map[string]string{"run": run.ID}, outputErr(err, "network_stop_failed")

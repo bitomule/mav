@@ -15,11 +15,13 @@ import (
 // network dispatches the `mav network` family.
 func (c CLI) network(ctx context.Context, opts GlobalOptions, args []string) error {
 	if len(args) == 0 {
-		return Fail("network_command_missing", map[string]string{"usage": "mav network start|stop"}).Write(c.Stdout)
+		return Fail("network_command_missing", map[string]string{"usage": "mav network start|mock|stop|status"}).Write(c.Stdout)
 	}
 	switch args[0] {
 	case "start":
 		return c.networkStart(ctx, opts, args[1:])
+	case "mock":
+		return c.networkMock(ctx, args[1:])
 	case "stop":
 		return c.networkStop(ctx, opts, args[1:])
 	case "status":
@@ -47,6 +49,12 @@ func (c CLI) networkStart(ctx context.Context, _ GlobalOptions, args []string) e
 	if target.IsDevice() {
 		return Fail("network_unsupported_on_device", map[string]string{
 			"next": "point the device at an externally-running proxy; mav does not bundle device capture",
+		}).Write(c.Stdout)
+	}
+
+	if networkMockActive(run) {
+		return Fail("network_mock_conflicts_capture", map[string]string{
+			"next": "a network mock is running in this run; a capture and a mock cannot share a run",
 		}).Write(c.Stdout)
 	}
 
@@ -136,6 +144,14 @@ func (c CLI) networkStop(ctx context.Context, _ GlobalOptions, args []string) er
 	if err != nil {
 		return Fail("run_not_found", nil).Write(c.Stdout)
 	}
+	if networkMockActive(run) {
+		fields, err := c.stopNetworkMock(run, true)
+		if err != nil {
+			return Fail(err.Error(), fields).Write(c.Stdout)
+		}
+		fields["run"] = run.ID
+		return c.OK("network.stop", fields).Write(c.Stdout)
+	}
 	pid := findRunningNetworkPID(run)
 	if pid <= 0 {
 		return Fail("network_not_running", map[string]string{"next": "mav network start"}).Write(c.Stdout)
@@ -216,6 +232,7 @@ func (c CLI) networkStatus(opts GlobalOptions, args []string) error {
 			fields[key] = value
 		}
 	}
+	networkMockStatusFields(run, fields)
 	if opts.Raw || hasFlag(args, "--raw") {
 		for key, value := range fields {
 			fmt.Fprintf(c.Stdout, "%s=%s\n", key, value)

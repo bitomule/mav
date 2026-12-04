@@ -165,6 +165,12 @@ type flowStepPayload struct {
 	Degrees        string        `yaml:"degrees"`
 	File           string        `yaml:"file"`
 	HAR            string        `yaml:"har"`
+	Record         string        `yaml:"record"`
+	Replay         string        `yaml:"replay"`
+	Unmatched      string        `yaml:"unmatched"`
+	Strict         bool          `yaml:"strict"`
+	MatchBody      bool          `yaml:"matchBody"`
+	IgnoreParams   []string      `yaml:"ignoreParams"`
 	Port           string        `yaml:"port"`
 	PreferDriver   string        `yaml:"prefer-driver"`
 	ClearState     bool          `yaml:"clearState"`
@@ -424,6 +430,18 @@ func parseFlowStepNode(node yaml.Node) (FlowStep, error) {
 	put("degrees", payload.Degrees)
 	put("file", payload.File)
 	put("har", payload.HAR)
+	put("record", payload.Record)
+	put("replay", payload.Replay)
+	put("unmatched", payload.Unmatched)
+	if payload.Strict {
+		params["strict"] = "true"
+	}
+	if payload.MatchBody {
+		params["matchBody"] = "true"
+	}
+	if len(payload.IgnoreParams) > 0 {
+		params["ignoreParams"] = strings.Join(payload.IgnoreParams, ",")
+	}
 	put("port", payload.Port)
 	put("prefer-driver", payload.PreferDriver)
 	put("expected", payload.Expected)
@@ -913,7 +931,7 @@ func isSupportedFlowAction(action string) bool {
 		"debug.attach", "debug.wait", "debug.break", "debug.eval", "debug.step", "debug.detach",
 		"delay", "sleep", "wait", "assert", "assertCount", "waitUntil", "scrollUntil", "capture", "extract", "verify",
 		"evidence.start", "video.start", "evidence.step", "evidence.stop", "video.stop",
-		"network.start", "network.stop", "network.status",
+		"network.start", "network.stop", "network.status", "network.mock", "network.mock.stop",
 		"logs", "exec", "exec.stop", "crashes", "report":
 		return true
 	default:
@@ -941,6 +959,7 @@ func expandFlowStepEnv(step FlowStep, baseDir string, env map[string]string, sta
 		step.Params[key] = expanded
 	}
 	resolveSimDataStepPaths(&step, baseDir)
+	resolveNetworkMockStepPaths(&step, baseDir)
 	launch, err := mapLaunchExtras(step.Launch, func(value string) (string, error) { return expandEnvString(value, env) })
 	if err != nil {
 		return FlowStep{}, err

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+**Network mocks: record the app's traffic once, replay it with no backend (#150).**
+
+```yaml
+- network.mock: { record: mocks/search.har }   # against the real backend
+- network.mock: { replay: mocks/search.har }   # no backend at all
+```
+
+`network.mock` (and `mav network mock --record|--replay`) runs mitmproxy in
+local mode limited to the run's simulator's app folder, so the app does not
+change and no other simulator or process is captured. A replay is hermetic:
+an unrecorded request gets `unmatched` (404) without going to the network,
+`strict: true` fails the run on any, and a replay that reached a server always
+fails with `network_mock_not_hermetic`. The recording replaces the named file
+only when the run passes. The result line gets `mock_replayed` and
+`mock_unmatched`, `report.json` a `network_mock` section. Options: `unmatched`,
+`strict`, `matchBody`, `ignoreParams`; `network.mock.stop` is optional. DNS,
+WKWebView and background downloads are not covered, and recordings keep tokens
+and cookies as they were.
+
 **`mav run` runs a folder of flows, filtered by tags, with a JUnit report.**
 
 ```sh

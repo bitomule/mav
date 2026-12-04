@@ -54,7 +54,11 @@ type backgroundSpec struct {
 	StderrPath    string
 	ReadyContains string
 	ReadyAddr     string
-	ReadyTimeout  time.Duration
+	// ReadyFile is a file the helper writes once it is ready, for helpers
+	// whose own output reaches the disk too late to wait on (mitmdump
+	// buffers what it prints to a file).
+	ReadyFile    string
+	ReadyTimeout time.Duration
 }
 
 type backgroundProcess struct {
@@ -312,7 +316,7 @@ func (p *backgroundProcess) logFields() map[string]string {
 const backgroundStartSettle = 200 * time.Millisecond
 
 func (p *backgroundProcess) waitReady(ctx context.Context) error {
-	if p.spec.ReadyContains == "" && p.spec.ReadyAddr == "" {
+	if p.spec.ReadyContains == "" && p.spec.ReadyAddr == "" && p.spec.ReadyFile == "" {
 		select {
 		case <-p.done:
 			// A leader that exits 0 may have backgrounded the real helper;
@@ -339,6 +343,9 @@ func (p *backgroundProcess) waitReady(ctx context.Context) error {
 			ready = false
 		}
 		if ready && p.spec.ReadyAddr != "" && !addrAccepts(p.spec.ReadyAddr) {
+			ready = false
+		}
+		if ready && p.spec.ReadyFile != "" && !fileExists(p.spec.ReadyFile) {
 			ready = false
 		}
 		if ready {

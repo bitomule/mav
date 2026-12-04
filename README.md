@@ -377,7 +377,8 @@ decided and what was deliberately left out.
 - axcli, for macOS input into accessory windows that cua-driver's `list_windows`
   cannot see. Installed from `bitomule/tap/axcli`.
 - mitmproxy, optional, for `mav network start|stop` HAR capture on the
-  simulator and on macOS. Install with `mav setup --install mitmproxy`.
+  simulator and on macOS, and for `mav network mock` on the simulator (10.1 or
+  later, which replays HAR files). Install with `mav setup --install mitmproxy`.
 
 Check the local environment:
 
@@ -879,6 +880,8 @@ sim.memoryWarning
 network.start
 network.stop
 network.status
+network.mock
+network.mock.stop
 evidence.start
 evidence.step
 evidence.stop
@@ -1140,6 +1143,105 @@ Flows can also control network capture explicitly:
 - network.status: {}
 - network.stop: {}
 ```
+
+### Network mocks: record once, replay with no backend
+
+`network.mock` records the app's traffic against its real backend into a HAR
+file once, and afterwards answers the app from that file with no backend at
+all. The app does not change: no build flag, no base URL to inject.
+
+```yaml
+# Record against the real backend. The mock goes BEFORE open, so the
+# requests the app makes at launch are recorded too.
+- network.mock: { record: mocks/search.har }
+- open: {}
+- tap: { id: search_button }
+- wait: { id: results, timeout: 10s }
+```
+
+```yaml
+# Replay. Nothing leaves the simulator: a request with no recording gets 404.
+- network.mock: { replay: mocks/search.har }
+- open: {}
+- tap: { id: search_button }
+- wait: { id: results, timeout: 10s }
+```
+
+```yaml
+- network.mock:
+    replay: mocks/search.har
+    unmatched: 503          # status for a request with no recording (default 404)
+    strict: true            # fail the run if any request had no recording
+    matchBody: true         # the request body has to match too
+    ignoreParams: [ts, nonce]
+- network.mock.stop: {}     # optional: without it the mock stops when the run ends
+```
+
+Paths are relative to the flow file. The CLI has the same thing:
+`mav network mock --record FILE | --replay FILE [--unmatched N] [--strict]
+[--match-body] [--ignore-params a,b] [--run ID]`, stopped with
+`mav network stop` and read with `mav network status`.
+
+How it works:
+
+- **The traffic.** mav runs mitmproxy in local mode, limited to the folder the
+  run's simulator installs apps into. mitmproxy's macOS network extension then
+  captures that simulator's apps and nothing else: not the same app on another
+  simulator, not the simulator's own processes, not the rest of the Mac.
+  Reinstalling the app does not matter. mav boots the simulator if it has to
+  and installs mitmproxy's certificate in it, so HTTPS is read too. Several
+  runs can mock at once, each on its own simulator.
+- **Recording.** Every request goes to the real backend and is written to the
+  HAR. The file the flow names is replaced only when the run passes and
+  something was recorded: a failed run never overwrites a good recording, it
+  leaves the new one in the run directory and the report says where.
+- **Matching.** A request matches a recording on method, scheme, host, port,
+  path and query. The body only counts with `matchBody: true`; headers never
+  count. `ignoreParams` leaves out query parameters that change on every
+  request. Equal requests get the recorded responses in order, and the last
+  one again once they run out.
+- **Unrecorded requests** get `unmatched` (404) without going to the network,
+  and the report warns about them. With `strict: true` the run fails with
+  `network_mock_unmatched` and names them.
+- **Hermetic.** A replay that opened a connection to any server fails the run
+  with `network_mock_not_hermetic`, whatever else happened: it is a bug in mav
+  or its configuration, never something to pass in silence.
+- **Results.** The run's result line gets `mock_replayed` and `mock_unmatched`
+  (`mock_recorded` and `mock_recording` when recording), `report.json` a
+  `network_mock` section, and the run directory `network-mock.json` (the
+  counters and the first unrecorded requests) and `network-mock.jsonl` (one
+  line per request). What a replay served is in `network.har`, so the report's
+  network section shows it as for a capture.
+- **Limits.** Simulator only: a device or a Mac app is refused with
+  `network_mock_unsupported`. One mock per run, and not together with
+  `network.start` (`network_mock_conflicts_capture`).
+
+What it does not cover:
+
+- **DNS still leaves the Mac.** mitmproxy answers the requests, but the
+  app's name lookups are resolved by the Mac as usual.
+- **Traffic that is not the app's process**: WKWebView loads through
+  WebKit's network process, and background downloads through `nsurlsessiond`.
+  Neither is captured.
+- **A recorded error can loop.** A replayed answer is instant, so an SDK that
+  retries on an error it recorded can retry in a tight loop. Record flows
+  where third-party SDKs do not fail.
+- **The network extension needs approving once.** The first time, macOS asks
+  to allow mitmproxy's network extension (System Settings > General > Login
+  Items & Extensions > Network Extensions). Until then the mock fails with
+  `network_mock_redirector_unavailable` and that step.
+- **Recordings hold your secrets.** The HAR keeps tokens, cookies and personal
+  data exactly as they went over the wire; mav redacts nothing. Record with
+  test accounts, and clean the file before you commit it.
+
+How this compares with Maestro: Maestro does not ship network mocking (its
+experimental pages are gone from its documentation) and its guide points to
+WireMock. With WireMock you write the rules by hand, the app has to read its
+base URL from a launch variable, and anything that does not match goes to the
+real backend. mav records the real traffic once, does not change the app, and
+is hermetic by default: what was not recorded gets a 404, never the real
+server. What mav does not offer is hand-written rules, or covering processes
+other than the app (see above).
 
 `mav evidence report` writes `.mav/runs/<run-id>/report.json` for project runs
 and prints
