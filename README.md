@@ -1192,9 +1192,11 @@ How it works:
   and installs mitmproxy's certificate in it, so HTTPS is read too. Several
   runs can mock at once, each on its own simulator.
 - **Recording.** Every request goes to the real backend and is written to the
-  HAR. The file the flow names is replaced only when the run passes and
-  something was recorded: a failed run never overwrites a good recording, it
-  leaves the new one in the run directory and the report says where.
+  HAR; requests the app cancelled before getting a response (`status: 0`) are
+  dropped (`mock_recording_dropped`). The file the flow names is replaced only
+  when the run passes and something completed was recorded: a failed run never
+  overwrites a good recording, it leaves the new one in the run directory and
+  the report says where.
 - **Matching.** A request matches a recording on method, scheme, host, port,
   path and query. The body only counts with `matchBody: true`; headers never
   count. `ignoreParams` leaves out query parameters that change on every
@@ -1218,8 +1220,9 @@ How it works:
 
 What it does not cover:
 
-- **DNS still leaves the Mac.** mitmproxy answers the requests, but the
-  app's name lookups are resolved by the Mac as usual.
+- **DNS still leaves the Mac.** mitmproxy answers the HTTP requests, while the
+  app's name lookups are resolved by the Mac as usual and do not count against
+  `network_mock_not_hermetic`.
 - **Traffic that is not the app's process**: WKWebView loads through
   WebKit's network process, and background downloads through `nsurlsessiond`.
   Neither is captured.

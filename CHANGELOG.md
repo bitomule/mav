@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+**`network.mock` ignores DNS lookups in its hermetic check and drops cancelled requests from recordings (#182, #183).**
+
+In local mode mitmproxy also forwards the app's DNS lookups over port 53, which
+fired `server_connected` and failed every replay that resolved host names with
+`network_mock_not_hermetic`. DNS connections no longer count as server
+connections. Recordings also drop HAR entries whose response status is `0`
+(requests the app cancelled before receiving a response, reported as
+`mock_recording_dropped` / `recording_dropped`), and replays ignore any `status:
+0` entries in older HAR files so `unmatched` applies instead of serving status
+`0`.
+
 ## v0.36.0
 
 **Network mocks: record the app's traffic once, replay it with no backend (#150).**

@@ -509,8 +509,9 @@ To run the app with no backend, record its traffic once and replay it. Put
 - Only the run's simulator's apps are intercepted (mitmproxy local mode on
   that simulator's app folder); the app does not change. mav boots the
   simulator and installs mitmproxy's certificate.
-- The recording replaces the named file only when the run passes; a failed
-  run leaves it in the run directory (`mock_recording` on the fail line).
+- The recording replaces the named file only when the run passes (cancelled
+  requests with status 0 are dropped as `mock_recording_dropped`); a failed run
+  leaves it in the run directory (`mock_recording` on the fail line).
 - Matching: method, scheme, host, port, path, query; body only with
   `matchBody`; headers never. Equal requests get the recorded responses in
   order, then the last again.

@@ -33,11 +33,13 @@ func seedNetworkMock(t *testing.T, run RunState, state networkMockState, events 
 }
 
 const (
-	evReplayed  = `{"event":"request","type":"replayed","method":"GET","url":"https://api.example.com/items","status":200,"reached_server":false}`
-	evUnmatched = `{"event":"request","type":"unmatched","method":"POST","url":"https://api.example.com/new","status":404,"reached_server":false}`
-	evRecorded  = `{"event":"request","type":"recorded","method":"GET","url":"https://api.example.com/items","status":200,"reached_server":true}`
-	evReached   = `{"event":"request","type":"replayed","method":"GET","url":"https://api.example.com/x","status":200,"reached_server":true}`
-	evConnect   = `{"event":"server_connect","address":"203.0.113.7:443"}`
+	evReplayed   = `{"event":"request","type":"replayed","method":"GET","url":"https://api.example.com/items","status":200,"reached_server":false}`
+	evUnmatched  = `{"event":"request","type":"unmatched","method":"POST","url":"https://api.example.com/new","status":404,"reached_server":false}`
+	evRecorded   = `{"event":"request","type":"recorded","method":"GET","url":"https://api.example.com/items","status":200,"reached_server":true}`
+	evReached    = `{"event":"request","type":"replayed","method":"GET","url":"https://api.example.com/x","status":200,"reached_server":true}`
+	evConnect    = `{"event":"server_connect","address":"203.0.113.7:443"}`
+	evDNSConnect = `{"event":"server_connect","address":"192.0.2.53:53"}`
+	evIncomplete = `{"event":"request","type":"incomplete","method":"GET","url":"https://api.example.com/items?page=2","status":0,"reached_server":true,"error":"Client disconnected."}`
 )
 
 func TestSummarizeNetworkMockEventsCountsEachKind(t *testing.T) {
@@ -115,6 +117,74 @@ func TestStopNetworkMockReplayThatReachedAServerIsNotHermetic(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStopNetworkMockReplayIgnoresDNSConnections(t *testing.T) {
+	run := mockTestRun(t)
+	seedNetworkMock(t, run, networkMockState{Mode: "replay", Replay: "/mocks/a.har", Unmatched: 404},
+		evReplayed, evDNSConnect, `{"event":"server_connect","address":"[2001:db8::53]:53"}`)
+	fields, err := CLI{}.stopNetworkMock(run, true)
+	if err != nil {
+		t.Fatalf("err = %v (%v)", err, fields)
+	}
+	summary, ok := loadNetworkMockSummary(run)
+	if !ok || summary.ServerConnects != 0 || summary.ReachedServer != 0 || summary.Replayed != 1 {
+		t.Fatalf("summary = %+v (%v)", summary, ok)
+	}
+}
+
+func TestStopNetworkMockRecordingDropsStatusZeroHAREntries(t *testing.T) {
+	t.Run("drops cancelled entry and saves completed ones", func(t *testing.T) {
+		run := mockTestRun(t)
+		dest := filepath.Join(t.TempDir(), "mocks", "search.har")
+		temp := filepath.Join(run.Dir, "network-mock-record.har")
+		har := `{"log":{"version":"1.2","entries":[` +
+			`{"request":{"method":"GET","url":"https://api.example.com/items"},"response":{"status":200}},` +
+			`{"request":{"method":"GET","url":"https://api.example.com/items?page=2"},"response":{"status":0}}` +
+			`]}}`
+		if err := os.WriteFile(temp, []byte(har), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		seedNetworkMock(t, run, networkMockState{Mode: "record", Record: dest, HAR: temp}, evRecorded, evIncomplete)
+		fields, err := CLI{}.stopNetworkMock(run, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fields["mock_recorded"] != "1" || fields["mock_recording_dropped"] != "1" || fields["mock_recording"] != dest {
+			t.Fatalf("fields = %v", fields)
+		}
+		summary, _ := loadNetworkMockSummary(run)
+		if !summary.RecordingSaved || summary.Recorded != 1 || summary.RecordingDropped != 1 {
+			t.Fatalf("summary = %+v", summary)
+		}
+		saved, err := os.ReadFile(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(saved), `"status": 0`) || strings.Contains(string(saved), `"status":0`) || !strings.Contains(string(saved), "https://api.example.com/items") {
+			t.Fatalf("saved HAR = %s", saved)
+		}
+	})
+
+	t.Run("only cancelled entries keeps old recording", func(t *testing.T) {
+		run := mockTestRun(t)
+		dest := filepath.Join(t.TempDir(), "mocks", "search.har")
+		_ = os.MkdirAll(filepath.Dir(dest), 0o755)
+		_ = os.WriteFile(dest, []byte("old"), 0o644)
+		temp := filepath.Join(run.Dir, "network-mock-record.har")
+		har := `{"log":{"version":"1.2","entries":[{"request":{"method":"GET","url":"https://api.example.com/items?page=2"},"response":{"status":0}}]}}`
+		_ = os.WriteFile(temp, []byte(har), 0o644)
+		seedNetworkMock(t, run, networkMockState{Mode: "record", Record: dest, HAR: temp}, evIncomplete)
+		fields, err := CLI{}.stopNetworkMock(run, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := os.ReadFile(dest)
+		summary, _ := loadNetworkMockSummary(run)
+		if string(got) != "old" || summary.RecordingSaved || summary.RecordingDropped != 1 || fields["mock_recording_note"] == "" {
+			t.Fatalf("dest=%q summary=%+v fields=%v", got, summary, fields)
+		}
+	})
 }
 
 func TestStopNetworkMockRecordingReplacesTheFileOnlyWhenTheRunPassed(t *testing.T) {
