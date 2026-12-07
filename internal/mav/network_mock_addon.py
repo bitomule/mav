@@ -23,6 +23,7 @@ class MavNetworkMock:
     def __init__(self):
         self.events = None
         self.server_connects = 0
+        self.dns_server_conns = set()
         self.served = {}
 
     def load(self, loader):
@@ -53,10 +54,27 @@ class MavNetworkMock:
         if self.events is not None:
             self.events.write(json.dumps(record, separators=(",", ":")) + "\n")
 
+    def dns_request(self, flow):
+        # Local mode intercepts the app's DNS lookups too and resolves them
+        # upstream; track their server connections so replay does not fail as
+        # non-hermetic on name resolution (#182).
+        if flow.server_conn is not None and getattr(flow.server_conn, "id", None):
+            self.dns_server_conns.add(flow.server_conn.id)
+
+    def _is_dns_connection(self, server):
+        if getattr(server, "id", None) in self.dns_server_conns:
+            return True
+        address = server.address
+        port = address[1] if address and len(address) >= 2 else None
+        return port == 53
+
     def server_connected(self, data):
+        if self._is_dns_connection(data.server):
+            return
         self.server_connects += 1
         address = data.server.address
-        self._write({"event": "server_connect", "address": "%s:%s" % address if address else "", "ts": time.time()})
+        addr = "%s:%s" % (address[0], address[1]) if address and len(address) >= 2 else ""
+        self._write({"event": "server_connect", "address": addr, "ts": time.time()})
 
     def request(self, flow):
         # Script addons run before mitmproxy's serverplayback in each hook,
@@ -71,6 +89,18 @@ class MavNetworkMock:
             return
         key = playback._hash(flow)
         recorded = playback.flowmap.get(key)
+        if recorded:
+            # Ignore incomplete entries (status 0 from a request cancelled
+            # during recording, e.g. in an older HAR) so serverplayback never
+            # answers status 0 (#183).
+            recorded = [
+                f for f in recorded
+                if f.response is not None and f.response.status_code > 0
+            ]
+            if recorded:
+                playback.flowmap[key] = recorded
+            else:
+                playback.flowmap.pop(key, None)
         if not recorded:
             flow.metadata["mav_mock"] = "unmatched"
             return
@@ -91,8 +121,9 @@ class MavNetworkMock:
 
     def _flow_record(self, flow, error=""):
         response = flow.response
+        status = response.status_code if response is not None else 0
         if not ctx.options.server_replay:
-            kind = "recorded"
+            kind = "recorded" if status > 0 else "incomplete"
         else:
             kind = flow.metadata.get("mav_mock", "unmatched")
         reached = bool(flow.server_conn and flow.server_conn.timestamp_start)
@@ -101,7 +132,7 @@ class MavNetworkMock:
             "type": kind,
             "method": flow.request.method,
             "url": flow.request.pretty_url,
-            "status": response.status_code if response is not None else 0,
+            "status": status,
             "reached_server": reached,
             "ts": time.time(),
         }

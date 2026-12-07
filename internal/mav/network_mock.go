@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,6 +100,7 @@ type networkMockSummary struct {
 	// RecordingSaved is set when the recording replaced the file the flow
 	// named; otherwise RecordingNote says why it stayed in the run.
 	RecordingSaved    bool     `json:"recording_saved,omitempty"`
+	RecordingDropped  int      `json:"recording_dropped,omitempty"`
 	RecordingNote     string   `json:"recording_note,omitempty"`
 	Requests          int      `json:"requests"`
 	Recorded          int      `json:"recorded"`
@@ -528,13 +530,22 @@ func (c CLI) stopNetworkMock(run RunState, passed bool) (map[string]string, erro
 }
 
 // saveNetworkMockRecording moves a recording to the file the flow named,
-// when the run passed and something was recorded.
+// when the run passed and something was recorded. Cancelled requests whose
+// HAR entry has status 0 are dropped before saving (#183).
 func saveNetworkMockRecording(state networkMockState, passed bool, summary *networkMockSummary) {
 	summary.Recording = state.HAR
 	info, err := os.Stat(state.HAR)
-	switch {
-	case err != nil || info.Size() == 0:
+	if err != nil || info.Size() == 0 {
 		summary.RecordingNote = "mitmdump wrote no recording; " + state.Record + " was not changed"
+		return
+	}
+	kept, dropped, filterErr := dropIncompleteHAREntries(state.HAR)
+	if filterErr == nil && dropped > 0 {
+		summary.RecordingDropped = dropped
+	}
+	switch {
+	case filterErr == nil && dropped > 0 && kept == 0:
+		summary.RecordingNote = "nothing completed (cancelled requests had no response); " + state.Record + " was not changed"
 		return
 	case summary.Recorded == 0:
 		summary.RecordingNote = "nothing was recorded; " + state.Record + " was not changed"
@@ -553,6 +564,76 @@ func saveNetworkMockRecording(state networkMockState, passed bool, summary *netw
 		}
 	}
 	summary.RecordingNote = "could not create the folder of " + state.Record
+}
+
+// dropIncompleteHAREntries removes HAR entries whose response status is 0 --
+// requests cancelled before receiving a response, which mitmproxy's hardump
+// writes and --server-replay would otherwise replay as status 0.
+func dropIncompleteHAREntries(path string) (int, int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, 0, err
+	}
+	var root map[string]json.RawMessage
+	if err := json.Unmarshal(data, &root); err != nil {
+		return 0, 0, err
+	}
+	rawLog, ok := root["log"]
+	if !ok {
+		return 0, 0, nil
+	}
+	var logObj map[string]json.RawMessage
+	if err := json.Unmarshal(rawLog, &logObj); err != nil {
+		return 0, 0, err
+	}
+	rawEntries, ok := logObj["entries"]
+	if !ok {
+		return 0, 0, nil
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(rawEntries, &entries); err != nil {
+		return 0, 0, err
+	}
+	kept := make([]json.RawMessage, 0, len(entries))
+	dropped := 0
+	for _, raw := range entries {
+		var probe struct {
+			Response struct {
+				Status int `json:"status"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal(raw, &probe); err == nil && probe.Response.Status <= 0 {
+			dropped++
+			continue
+		}
+		kept = append(kept, raw)
+	}
+	if dropped == 0 {
+		return len(kept), 0, nil
+	}
+	encodedEntries, err := json.Marshal(kept)
+	if err != nil {
+		return len(kept), dropped, err
+	}
+	logObj["entries"] = encodedEntries
+	encodedLog, err := json.Marshal(logObj)
+	if err != nil {
+		return len(kept), dropped, err
+	}
+	root["log"] = encodedLog
+	out, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return len(kept), dropped, err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+		return len(kept), dropped, err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return len(kept), dropped, err
+	}
+	return len(kept), dropped, nil
 }
 
 func moveFile(from, to string) error {
@@ -597,9 +678,11 @@ func summarizeNetworkMockEvents(path string) networkMockSummary {
 	for scanner.Scan() {
 		var event struct {
 			Event         string `json:"event"`
+			Address       string `json:"address"`
 			Type          string `json:"type"`
 			Method        string `json:"method"`
 			URL           string `json:"url"`
+			Status        *int   `json:"status"`
 			ReachedServer bool   `json:"reached_server"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &event) != nil {
@@ -607,7 +690,9 @@ func summarizeNetworkMockEvents(path string) networkMockSummary {
 		}
 		switch event.Event {
 		case "server_connect":
-			summary.ServerConnects++
+			if !isDNSServerAddress(event.Address) {
+				summary.ServerConnects++
+			}
 			continue
 		case "request":
 		default:
@@ -619,7 +704,9 @@ func summarizeNetworkMockEvents(path string) networkMockSummary {
 		}
 		switch event.Type {
 		case "recorded":
-			summary.Recorded++
+			if event.Status == nil || *event.Status > 0 {
+				summary.Recorded++
+			}
 		case "replayed":
 			summary.Replayed++
 		case "unmatched":
@@ -632,12 +719,20 @@ func summarizeNetworkMockEvents(path string) networkMockSummary {
 	return summary
 }
 
+func isDNSServerAddress(address string) bool {
+	_, port, err := net.SplitHostPort(address)
+	return err == nil && port == "53"
+}
+
 // networkMockResultFields are the counters the result line of mav run and
 // of `mav network stop` print.
 func networkMockResultFields(summary networkMockSummary) map[string]string {
 	fields := map[string]string{"mock_mode": summary.Mode}
 	if summary.Mode == string(network.MockRecord) {
 		fields["mock_recorded"] = strconv.Itoa(summary.Recorded)
+		if summary.RecordingDropped > 0 {
+			fields["mock_recording_dropped"] = strconv.Itoa(summary.RecordingDropped)
+		}
 		if summary.Recording != "" {
 			fields["mock_recording"] = summary.Recording
 		}
