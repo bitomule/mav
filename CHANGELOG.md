@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.36.1
 
 **`network.mock` ignores DNS lookups in its hermetic check and drops cancelled requests from recordings (#182, #183).**
 
