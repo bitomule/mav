@@ -429,3 +429,199 @@ func TestReportCarriesTheNetworkMockSection(t *testing.T) {
 		t.Fatalf("report.json = %s", text)
 	}
 }
+
+func TestParseRecordMocksFlag(t *testing.T) {
+	t.Setenv("MAV_RECORD_MOCKS", "")
+	cases := []struct {
+		name    string
+		env     string
+		args    []string
+		want    string
+		wantErr bool
+	}{
+		{name: "none", args: []string{"--skip-build"}, want: ""},
+		{name: "bare flag", args: []string{"--record-mocks"}, want: "all"},
+		{name: "bare before flag", args: []string{"--record-mocks", "--skip-build"}, want: "all"},
+		{name: "equals missing", args: []string{"--record-mocks=missing"}, want: "missing"},
+		{name: "space none", args: []string{"--record-mocks", "none"}, want: "none"},
+		{name: "env 1", env: "1", args: nil, want: "all"},
+		{name: "env missing", env: "missing", args: nil, want: "missing"},
+		{name: "flag overrides env", env: "all", args: []string{"--record-mocks=none"}, want: "none"},
+		{name: "invalid flag", args: []string{"--record-mocks=bogus"}, wantErr: true},
+		{name: "invalid env", env: "bogus", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MAV_RECORD_MOCKS", tc.env)
+			got, err := parseRecordMocksFlag(tc.args)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got mode %q", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseNetworkMockParamsSnapshotModeAndOverrides(t *testing.T) {
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "existing.har")
+	missing := filepath.Join(dir, "missing.har")
+	_ = os.WriteFile(existing, []byte("{}"), 0o644)
+
+	// file: defaults to replay, tolerating replay options when switched to record.
+	opts, _, err := parseNetworkMockParamsWithOverride(map[string]string{
+		"file":         existing,
+		"strict":       "true",
+		"ignoreParams": "ts,nonce",
+		"hosts":        "*.Wallapop.com, api.wallapop.com",
+		"ignoreHosts":  "*.braze.com",
+	}, "")
+	if err != nil {
+		t.Fatalf("default replay: %v", err)
+	}
+	if opts.Mode != "replay" || opts.Replay != existing || !opts.Strict || strings.Join(opts.Hosts, ",") != "*.wallapop.com,api.wallapop.com" || strings.Join(opts.IgnoreHosts, ",") != "*.braze.com" {
+		t.Fatalf("opts = %+v", opts)
+	}
+
+	// file: + record: true records and tolerates strict/ignoreParams/matchBody/unmatched.
+	opts, _, err = parseNetworkMockParamsWithOverride(map[string]string{
+		"file":         missing,
+		"record":       "true",
+		"strict":       "true",
+		"matchBody":    "true",
+		"ignoreParams": "ts",
+		"unmatched":    "503",
+	}, "")
+	if err != nil {
+		t.Fatalf("snapshot record: %v", err)
+	}
+	if opts.Mode != "record" || opts.Record != missing || opts.Replay != "" {
+		t.Fatalf("opts = %+v", opts)
+	}
+
+	// record: missing records when file does not exist, replays when it does.
+	opts, _, err = parseNetworkMockParamsWithOverride(map[string]string{"file": missing, "record": "missing", "strict": "true"}, "")
+	if err != nil || opts.Mode != "record" || opts.Record != missing {
+		t.Fatalf("missing->record: opts=%+v err=%v", opts, err)
+	}
+	opts, _, err = parseNetworkMockParamsWithOverride(map[string]string{"file": existing, "record": "missing", "strict": "true"}, "")
+	if err != nil || opts.Mode != "replay" || opts.Replay != existing {
+		t.Fatalf("existing->replay: opts=%+v err=%v", opts, err)
+	}
+
+	// --record-mocks=all forces record even when record: false (or legacy replay:).
+	opts, _, err = parseNetworkMockParamsWithOverride(map[string]string{"file": existing, "record": "false", "strict": "true"}, "all")
+	if err != nil || opts.Mode != "record" || opts.Record != existing {
+		t.Fatalf("override all on file: opts=%+v err=%v", opts, err)
+	}
+	opts, _, err = parseNetworkMockParamsWithOverride(map[string]string{"replay": existing, "strict": "true"}, "all")
+	if err != nil || opts.Mode != "record" || opts.Record != existing {
+		t.Fatalf("override all on legacy replay: opts=%+v err=%v", opts, err)
+	}
+	// --record-mocks=none forces replay even when record: true.
+	opts, _, err = parseNetworkMockParamsWithOverride(map[string]string{"file": existing, "record": "true"}, "none")
+	if err != nil || opts.Mode != "replay" || opts.Replay != existing {
+		t.Fatalf("override none: opts=%+v err=%v", opts, err)
+	}
+	// Errors.
+	if _, _, err := parseNetworkMockParamsWithOverride(map[string]string{"file": existing, "replay": existing}, ""); err == nil || err.Error() != "network_mock_mode_conflict" {
+		t.Fatalf("file+replay err = %v", err)
+	}
+	if _, _, err := parseNetworkMockParamsWithOverride(map[string]string{"file": existing, "record": "sometimes"}, ""); err == nil || err.Error() != "network_mock_record_mode_invalid" {
+		t.Fatalf("bad record mode err = %v", err)
+	}
+}
+
+func TestFlowParsesAndLintsNetworkMockSnapshotForm(t *testing.T) {
+	dir := t.TempDir()
+	har := filepath.Join(dir, "mocks", "search.har")
+	_ = os.MkdirAll(filepath.Dir(har), 0o755)
+	_ = os.WriteFile(har, []byte("{}"), 0o644)
+
+	flowPath := filepath.Join(dir, "flow.yaml")
+	body := "name: snap\nsteps:\n" +
+		"  - network.mock:\n" +
+		"      file: mocks/search.har\n" +
+		"      record: false\n" +
+		"      strict: true\n" +
+		"      ignoreParams: [ts, nonce]\n" +
+		"      hosts: [\"*.wallapop.com\"]\n" +
+		"      ignoreHosts: [\"*.braze.com\"]\n"
+	if err := os.WriteFile(flowPath, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	flow, err := LoadFlow(flowPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := flow.Steps[0].Params
+	if p["file"] != har || p["record"] != "false" || p["hosts"] != "*.wallapop.com" || p["ignoreHosts"] != "*.braze.com" {
+		t.Fatalf("params = %v", p)
+	}
+	sim := DefaultConfig(t.TempDir())
+	if codes := lintCodes(t, body, sim); len(codes) == 0 {
+		// Relative path in lintCodes points to a different temp dir; test with abs path below.
+	}
+	validAbs := "name: snap\nsteps:\n  - network.mock: { file: " + har + ", record: false, strict: true, hosts: [\"*.wallapop.com\"] }\n"
+	if codes := lintCodes(t, validAbs, sim); len(codes) != 0 {
+		t.Fatalf("valid snapshot replay had lint errors: %v", codes)
+	}
+	validRecord := "name: snap\nsteps:\n  - network.mock: { file: " + har + ".new, record: true, strict: true, ignoreParams: [ts] }\n"
+	if codes := lintCodes(t, validRecord, sim); len(codes) != 0 {
+		t.Fatalf("valid snapshot record had lint errors: %v", codes)
+	}
+	validMissing := "name: snap\nsteps:\n  - network.mock: { file: " + har + ".new, record: missing, strict: true }\n"
+	if codes := lintCodes(t, validMissing, sim); len(codes) != 0 {
+		t.Fatalf("valid snapshot missing had lint errors: %v", codes)
+	}
+	missingReplay := "name: snap\nsteps:\n  - network.mock: { file: " + har + ".nope, record: false }\n"
+	if codes := lintCodes(t, missingReplay, sim); !codes["network_mock_replay_missing"] {
+		t.Fatalf("expected network_mock_replay_missing, got %v", codes)
+	}
+}
+
+func TestFilterRecordedHAREntriesByHosts(t *testing.T) {
+	har := filepath.Join(t.TempDir(), "rec.har")
+	content := `{"log":{"entries":[
+		{"request":{"url":"https://api.wallapop.com/api/v3/search?q=bike"},"response":{"status":200}},
+		{"request":{"url":"https://cdn.wallapop.com/img/1.jpg"},"response":{"status":0}},
+		{"request":{"url":"https://sdk.iad-01.braze.com/api/v3/data"},"response":{"status":200}},
+		{"request":{"url":"https://analytics.adjust.com/event"},"response":{"status":200}}
+	]}}`
+	if err := os.WriteFile(har, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	kept, droppedIncomplete, droppedIgnored, err := filterRecordedHAREntries(har, []string{"*.wallapop.com"}, []string{"cdn.wallapop.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept != 1 || droppedIncomplete != 1 || droppedIgnored != 2 {
+		t.Fatalf("kept=%d incomplete=%d ignored=%d", kept, droppedIncomplete, droppedIgnored)
+	}
+	data, _ := os.ReadFile(har)
+	text := string(data)
+	if !strings.Contains(text, "api.wallapop.com") || strings.Contains(text, "braze.com") || strings.Contains(text, "adjust.com") || strings.Contains(text, "cdn.wallapop.com") {
+		t.Fatalf("filtered HAR = %s", text)
+	}
+}
+
+func TestStopNetworkMockStrictReplayAllowsIgnoredHosts(t *testing.T) {
+	run := mockTestRun(t)
+	evIgnored := `{"event":"request","type":"ignored","method":"POST","url":"https://sdk.braze.com/data","status":404,"reached_server":false}`
+	seedNetworkMock(t, run, networkMockState{Mode: "replay", Replay: "/mocks/a.har", Unmatched: 404, Strict: true}, evReplayed, evIgnored)
+	fields, err := CLI{}.stopNetworkMock(run, true)
+	if err != nil {
+		t.Fatalf("strict replay with ignored host failed: %v %v", err, fields)
+	}
+	if fields["mock_replayed"] != "1" || fields["mock_unmatched"] != "0" || fields["mock_ignored"] != "1" {
+		t.Fatalf("fields = %v", fields)
+	}
+}

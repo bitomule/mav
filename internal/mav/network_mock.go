@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,6 +66,8 @@ type networkMockOptions struct {
 	Strict       bool
 	MatchBody    bool
 	IgnoreParams []string
+	Hosts        []string
+	IgnoreHosts  []string
 }
 
 // networkMockState is what a started mock leaves in the run directory, so a
@@ -78,6 +81,8 @@ type networkMockState struct {
 	Strict       bool     `json:"strict,omitempty"`
 	MatchBody    bool     `json:"match_body,omitempty"`
 	IgnoreParams []string `json:"ignore_params,omitempty"`
+	Hosts        []string `json:"hosts,omitempty"`
+	IgnoreHosts  []string `json:"ignore_hosts,omitempty"`
 	PID          int      `json:"pid"`
 	UDID         string   `json:"udid"`
 	Pattern      string   `json:"pattern"`
@@ -106,6 +111,7 @@ type networkMockSummary struct {
 	Recorded          int      `json:"recorded"`
 	Replayed          int      `json:"replayed"`
 	Unmatched         int      `json:"unmatched"`
+	Ignored           int      `json:"ignored,omitempty"`
 	ReachedServer     int      `json:"reached_server"`
 	ServerConnects    int      `json:"server_connects"`
 	Strict            bool     `json:"strict,omitempty"`
@@ -169,29 +175,228 @@ func mockErr(fields map[string]string, code string) (map[string]string, error) {
 	return fields, errors.New(code)
 }
 
+// parseRecordMocksFlag extracts the --record-mocks override from `mav run`
+// arguments, falling back to MAV_RECORD_MOCKS. Valid normalized values are
+// "", "all", "missing", and "none".
+func parseRecordMocksFlag(args []string) (string, error) {
+	found := false
+	raw := ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--record-mocks":
+			found = true
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+				raw = args[i]
+			} else {
+				raw = "all"
+			}
+		case strings.HasPrefix(arg, "--record-mocks="):
+			found = true
+			raw = strings.TrimPrefix(arg, "--record-mocks=")
+		}
+	}
+	if !found {
+		raw = strings.TrimSpace(os.Getenv("MAV_RECORD_MOCKS"))
+		if raw == "" {
+			return "", nil
+		}
+	}
+	return normalizeRecordMocksMode(raw)
+}
+
+func normalizeRecordMocksMode(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return "", nil
+	case "all", "true", "1", "yes":
+		return "all", nil
+	case "missing":
+		return "missing", nil
+	case "none", "false", "0", "no":
+		return "none", nil
+	default:
+		return "", fmt.Errorf("invalid record-mocks mode %q (expected all, missing, or none)", raw)
+	}
+}
+
+func networkMockFileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func splitCSVPatterns(raw string, lowercase bool) []string {
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if lowercase {
+			item = strings.ToLower(item)
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// matchGlob reports whether s matches pattern with '*' and '?' wildcards
+// (matching Python's fnmatch.fnmatchcase for host patterns).
+func matchGlob(s, pattern string) bool {
+	si, pi := 0, 0
+	starIdx, matchIdx := -1, 0
+	for si < len(s) {
+		switch {
+		case pi < len(pattern) && (pattern[pi] == '?' || pattern[pi] == s[si]):
+			si++
+			pi++
+		case pi < len(pattern) && pattern[pi] == '*':
+			starIdx = pi
+			matchIdx = si
+			pi++
+		case starIdx != -1:
+			pi = starIdx + 1
+			matchIdx++
+			si = matchIdx
+		default:
+			return false
+		}
+	}
+	for pi < len(pattern) && pattern[pi] == '*' {
+		pi++
+	}
+	return pi == len(pattern)
+}
+
+func isHostIgnored(host string, hosts, ignoreHosts []string) bool {
+	if len(hosts) == 0 && len(ignoreHosts) == 0 {
+		return false
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	if len(hosts) > 0 {
+		matched := false
+		for _, pat := range hosts {
+			if matchGlob(host, strings.ToLower(strings.TrimSpace(pat))) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return true
+		}
+	}
+	for _, pat := range ignoreHosts {
+		if matchGlob(host, strings.ToLower(strings.TrimSpace(pat))) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractHARHost(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
 // parseNetworkMockParams reads a step's params (the CLI's flags are turned
 // into the same keys) into options, refusing the combinations lint refuses.
 func parseNetworkMockParams(params map[string]string) (networkMockOptions, map[string]string, error) {
-	opts := networkMockOptions{Record: params["record"], Replay: params["replay"]}
-	switch {
-	case opts.Record != "" && opts.Replay != "":
-		f, err := mockErr(map[string]string{"next": "a mock either records or replays: give record: FILE or replay: FILE, not both"}, "network_mock_mode_conflict")
-		return opts, f, err
-	case opts.Record != "":
-		opts.Mode = network.MockRecord
-	case opts.Replay != "":
-		opts.Mode = network.MockReplay
-	default:
-		f, err := mockErr(map[string]string{"next": "give record: FILE to record the app's traffic, or replay: FILE to answer it from a recording"}, "network_mock_mode_missing")
-		return opts, f, err
-	}
-	opts.Strict = flowBoolParam(params, "strict")
-	opts.MatchBody = flowBoolParam(params, "matchBody")
-	for _, param := range strings.Split(params["ignoreParams"], ",") {
-		if param = strings.TrimSpace(param); param != "" {
-			opts.IgnoreParams = append(opts.IgnoreParams, param)
+	return parseNetworkMockParamsWithOverride(params, "")
+}
+
+func parseNetworkMockParamsWithOverride(params map[string]string, recordOverride string) (networkMockOptions, map[string]string, error) {
+	opts := networkMockOptions{}
+	file := strings.TrimSpace(params["file"])
+	record := strings.TrimSpace(params["record"])
+	replay := strings.TrimSpace(params["replay"])
+	snapshotForm := file != ""
+	overridden := recordOverride != ""
+
+	if snapshotForm {
+		if replay != "" {
+			f, err := mockErr(map[string]string{"next": "use file: FILE (with optional record: true|false|missing) or replay: FILE, not both"}, "network_mock_mode_conflict")
+			return opts, f, err
+		}
+		recMode := strings.ToLower(record)
+		switch recMode {
+		case "", "false", "true", "missing":
+		default:
+			f, err := mockErr(map[string]string{"record": record, "next": "with file:, record must be true, false, or missing"}, "network_mock_record_mode_invalid")
+			return opts, f, err
+		}
+		effectiveRecord := false
+		switch recordOverride {
+		case "all":
+			effectiveRecord = true
+		case "missing":
+			effectiveRecord = !networkMockFileExists(file)
+		case "none":
+			effectiveRecord = false
+		default:
+			switch recMode {
+			case "true":
+				effectiveRecord = true
+			case "missing":
+				effectiveRecord = !networkMockFileExists(file)
+			default:
+				effectiveRecord = false
+			}
+		}
+		if effectiveRecord {
+			opts.Mode = network.MockRecord
+			opts.Record = file
+		} else {
+			opts.Mode = network.MockReplay
+			opts.Replay = file
+		}
+	} else {
+		switch {
+		case record != "" && replay != "":
+			f, err := mockErr(map[string]string{"next": "a mock either records or replays: give record: FILE or replay: FILE, not both"}, "network_mock_mode_conflict")
+			return opts, f, err
+		case record != "":
+			opts.Mode = network.MockRecord
+			opts.Record = record
+		case replay != "":
+			opts.Mode = network.MockReplay
+			opts.Replay = replay
+		default:
+			f, err := mockErr(map[string]string{"next": "give file: FILE (with optional record: true|false|missing), record: FILE, or replay: FILE"}, "network_mock_mode_missing")
+			return opts, f, err
+		}
+		if overridden {
+			target := opts.Record
+			if target == "" {
+				target = opts.Replay
+			}
+			switch recordOverride {
+			case "all":
+				opts.Mode = network.MockRecord
+				opts.Record, opts.Replay = target, ""
+			case "missing":
+				if !networkMockFileExists(target) {
+					opts.Mode = network.MockRecord
+					opts.Record, opts.Replay = target, ""
+				} else {
+					opts.Mode = network.MockReplay
+					opts.Replay, opts.Record = target, ""
+				}
+			case "none":
+				opts.Mode = network.MockReplay
+				opts.Replay, opts.Record = target, ""
+			}
 		}
 	}
+
+	opts.Strict = flowBoolParam(params, "strict")
+	opts.MatchBody = flowBoolParam(params, "matchBody")
+	opts.IgnoreParams = splitCSVPatterns(params["ignoreParams"], false)
+	opts.Hosts = splitCSVPatterns(params["hosts"], true)
+	opts.IgnoreHosts = splitCSVPatterns(params["ignoreHosts"], true)
 	if raw := strings.TrimSpace(params["unmatched"]); raw != "" {
 		code, err := strconv.Atoi(raw)
 		if err != nil || !network.ValidStatus(code) {
@@ -200,7 +405,7 @@ func parseNetworkMockParams(params map[string]string) (networkMockOptions, map[s
 		}
 		opts.Unmatched = code
 	}
-	if opts.Mode == network.MockRecord {
+	if opts.Mode == network.MockRecord && !snapshotForm && !overridden {
 		for _, key := range []string{"strict", "matchBody", "ignoreParams", "unmatched"} {
 			if params[key] != "" {
 				f, err := mockErr(map[string]string{"option": key, "next": key + " only applies to replay"}, "network_mock_option_requires_replay")
@@ -209,8 +414,12 @@ func parseNetworkMockParams(params map[string]string) (networkMockOptions, map[s
 		}
 	}
 	if opts.Mode == network.MockReplay {
-		if info, err := os.Stat(opts.Replay); err != nil || info.IsDir() {
-			f, e := mockErr(map[string]string{"replay": opts.Replay, "next": "record it first with record: " + opts.Replay}, "network_mock_replay_missing")
+		if !networkMockFileExists(opts.Replay) {
+			next := "record it first with record: " + opts.Replay
+			if snapshotForm {
+				next = "record it first with --record-mocks (or record: true / record: missing)"
+			}
+			f, e := mockErr(map[string]string{"replay": opts.Replay, "next": next}, "network_mock_replay_missing")
 			return opts, f, e
 		}
 	}
@@ -223,10 +432,21 @@ func parseNetworkMockParams(params map[string]string) (networkMockOptions, map[s
 // networkMockCLIParams turns `mav network mock` flags into step params.
 func networkMockCLIParams(args []string) map[string]string {
 	params := map[string]string{}
-	for flag, key := range map[string]string{"--record": "record", "--replay": "replay", "--unmatched": "unmatched", "--ignore-params": "ignoreParams"} {
+	for flag, key := range map[string]string{
+		"--file":          "file",
+		"--record":        "record",
+		"--replay":        "replay",
+		"--unmatched":     "unmatched",
+		"--ignore-params": "ignoreParams",
+		"--hosts":         "hosts",
+		"--ignore-hosts":  "ignoreHosts",
+	} {
 		if value := flagValue(args, flag); value != "" {
 			params[key] = value
 		}
+	}
+	if params["file"] != "" && params["record"] == "" && hasFlag(args, "--record") {
+		params["record"] = "true"
 	}
 	if hasFlag(args, "--strict") {
 		params["strict"] = "true"
@@ -256,7 +476,7 @@ func mitmproxyCACert() string {
 
 // startNetworkMock runs `network.mock` and `mav network mock`.
 func (c CLI) startNetworkMock(ctx context.Context, run RunState, params map[string]string) (map[string]string, error) {
-	opts, fields, err := parseNetworkMockParams(params)
+	opts, fields, err := parseNetworkMockParamsWithOverride(params, c.recordMocks)
 	if err != nil {
 		return fields, err
 	}
@@ -297,14 +517,19 @@ func (c CLI) startNetworkMock(ctx context.Context, run RunState, params map[stri
 	spec := network.MockSpec{
 		Mode:         opts.Mode,
 		LocalPattern: pattern,
-		ReplayPath:   opts.Replay,
-		Unmatched:    opts.Unmatched,
-		MatchBody:    opts.MatchBody,
-		IgnoreParams: opts.IgnoreParams,
+		Hosts:        opts.Hosts,
+		IgnoreHosts:  opts.IgnoreHosts,
+	}
+	if opts.Mode == network.MockReplay {
+		spec.ReplayPath = opts.Replay
+		spec.Unmatched = opts.Unmatched
+		spec.MatchBody = opts.MatchBody
+		spec.IgnoreParams = opts.IgnoreParams
 	}
 	state := networkMockState{
 		Mode: string(opts.Mode), Record: opts.Record, Replay: opts.Replay,
-		Unmatched: opts.Unmatched, Strict: opts.Strict, MatchBody: opts.MatchBody, IgnoreParams: opts.IgnoreParams,
+		Unmatched: opts.Unmatched, Strict: opts.Strict, MatchBody: opts.MatchBody,
+		IgnoreParams: opts.IgnoreParams, Hosts: opts.Hosts, IgnoreHosts: opts.IgnoreHosts,
 		UDID: cfg.SimulatorUDID, Pattern: pattern,
 	}
 	proc, err := c.launchNetworkMock(ctx, run, mitmdump, spec, &state)
@@ -539,13 +764,17 @@ func saveNetworkMockRecording(state networkMockState, passed bool, summary *netw
 		summary.RecordingNote = "mitmdump wrote no recording; " + state.Record + " was not changed"
 		return
 	}
-	kept, dropped, filterErr := dropIncompleteHAREntries(state.HAR)
-	if filterErr == nil && dropped > 0 {
-		summary.RecordingDropped = dropped
+	kept, droppedIncomplete, droppedIgnored, filterErr := filterRecordedHAREntries(state.HAR, state.Hosts, state.IgnoreHosts)
+	if filterErr == nil && droppedIncomplete > 0 {
+		summary.RecordingDropped = droppedIncomplete
 	}
 	switch {
-	case filterErr == nil && dropped > 0 && kept == 0:
-		summary.RecordingNote = "nothing completed (cancelled requests had no response); " + state.Record + " was not changed"
+	case filterErr == nil && (droppedIncomplete > 0 || droppedIgnored > 0) && kept == 0:
+		if droppedIgnored > 0 && droppedIncomplete == 0 {
+			summary.RecordingNote = "nothing matched the host filter; " + state.Record + " was not changed"
+		} else {
+			summary.RecordingNote = "nothing completed (cancelled requests had no response); " + state.Record + " was not changed"
+		}
 		return
 	case summary.Recorded == 0:
 		summary.RecordingNote = "nothing was recorded; " + state.Record + " was not changed"
@@ -570,70 +799,86 @@ func saveNetworkMockRecording(state networkMockState, passed bool, summary *netw
 // requests cancelled before receiving a response, which mitmproxy's hardump
 // writes and --server-replay would otherwise replay as status 0.
 func dropIncompleteHAREntries(path string) (int, int, error) {
+	kept, dropped, _, err := filterRecordedHAREntries(path, nil, nil)
+	return kept, dropped, err
+}
+
+// filterRecordedHAREntries drops cancelled entries (status <= 0) and entries
+// excluded by hosts/ignoreHosts before saving a recorded HAR.
+func filterRecordedHAREntries(path string, hosts, ignoreHosts []string) (int, int, int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(data, &root); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	rawLog, ok := root["log"]
 	if !ok {
-		return 0, 0, nil
+		return 0, 0, 0, nil
 	}
 	var logObj map[string]json.RawMessage
 	if err := json.Unmarshal(rawLog, &logObj); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	rawEntries, ok := logObj["entries"]
 	if !ok {
-		return 0, 0, nil
+		return 0, 0, 0, nil
 	}
 	var entries []json.RawMessage
 	if err := json.Unmarshal(rawEntries, &entries); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	kept := make([]json.RawMessage, 0, len(entries))
-	dropped := 0
+	droppedIncomplete, droppedIgnored := 0, 0
 	for _, raw := range entries {
 		var probe struct {
+			Request struct {
+				URL string `json:"url"`
+			} `json:"request"`
 			Response struct {
 				Status int `json:"status"`
 			} `json:"response"`
 		}
-		if err := json.Unmarshal(raw, &probe); err == nil && probe.Response.Status <= 0 {
-			dropped++
-			continue
+		if err := json.Unmarshal(raw, &probe); err == nil {
+			if probe.Response.Status <= 0 {
+				droppedIncomplete++
+				continue
+			}
+			if (len(hosts) > 0 || len(ignoreHosts) > 0) && isHostIgnored(extractHARHost(probe.Request.URL), hosts, ignoreHosts) {
+				droppedIgnored++
+				continue
+			}
 		}
 		kept = append(kept, raw)
 	}
-	if dropped == 0 {
-		return len(kept), 0, nil
+	if droppedIncomplete == 0 && droppedIgnored == 0 {
+		return len(kept), 0, 0, nil
 	}
 	encodedEntries, err := json.Marshal(kept)
 	if err != nil {
-		return len(kept), dropped, err
+		return len(kept), droppedIncomplete, droppedIgnored, err
 	}
 	logObj["entries"] = encodedEntries
 	encodedLog, err := json.Marshal(logObj)
 	if err != nil {
-		return len(kept), dropped, err
+		return len(kept), droppedIncomplete, droppedIgnored, err
 	}
 	root["log"] = encodedLog
 	out, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
-		return len(kept), dropped, err
+		return len(kept), droppedIncomplete, droppedIgnored, err
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return len(kept), dropped, err
+		return len(kept), droppedIncomplete, droppedIgnored, err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
-		return len(kept), dropped, err
+		return len(kept), droppedIncomplete, droppedIgnored, err
 	}
-	return len(kept), dropped, nil
+	return len(kept), droppedIncomplete, droppedIgnored, nil
 }
 
 func moveFile(from, to string) error {
@@ -714,6 +959,8 @@ func summarizeNetworkMockEvents(path string) networkMockSummary {
 			if len(summary.UnmatchedRequests) < networkMockListedUnmatched {
 				summary.UnmatchedRequests = append(summary.UnmatchedRequests, event.Method+" "+event.URL)
 			}
+		case "ignored":
+			summary.Ignored++
 		}
 	}
 	return summary
@@ -728,6 +975,9 @@ func isDNSServerAddress(address string) bool {
 // of `mav network stop` print.
 func networkMockResultFields(summary networkMockSummary) map[string]string {
 	fields := map[string]string{"mock_mode": summary.Mode}
+	if summary.Ignored > 0 {
+		fields["mock_ignored"] = strconv.Itoa(summary.Ignored)
+	}
 	if summary.Mode == string(network.MockRecord) {
 		fields["mock_recorded"] = strconv.Itoa(summary.Recorded)
 		if summary.RecordingDropped > 0 {
@@ -847,13 +1097,17 @@ func networkMockStatusFields(run RunState, fields map[string]string) {
 	fields["mock_requests"] = strconv.Itoa(summary.Requests)
 }
 
-// resolveNetworkMockStepPaths makes a step's record and replay files
+// resolveNetworkMockStepPaths makes a step's file/record/replay paths
 // relative to the flow file, like sim.push's payload.
 func resolveNetworkMockStepPaths(step *FlowStep, baseDir string) {
 	if step.Action != "network.mock" {
 		return
 	}
-	for _, key := range []string{"record", "replay"} {
+	keys := []string{"record", "replay"}
+	if step.Params["file"] != "" {
+		keys = []string{"file"}
+	}
+	for _, key := range keys {
 		path := step.Params[key]
 		if path != "" && !filepath.IsAbs(path) && !isFlowBinding(path) {
 			step.Params[key] = filepath.Join(baseDir, path)
@@ -866,28 +1120,47 @@ func lintNetworkMockStep(step FlowStep, cfg Config, add func(severity, code, mes
 	if step.Action != "network.mock" {
 		return
 	}
-	record, replay := step.Params["record"], step.Params["replay"]
-	switch {
-	case record != "" && replay != "":
-		add("error", "network_mock_mode_conflict", "network.mock takes record or replay, not both")
-	case record == "" && replay == "":
-		add("error", "network_mock_mode_missing", "network.mock needs record: FILE or replay: FILE")
-	}
-	if replay != "" {
-		if problem := lintFlowFile(replay); problem != "" {
-			add("error", "network_mock_replay_missing", "the replay file does not exist yet: "+problem+"; record it first with record:")
+	file := strings.TrimSpace(step.Params["file"])
+	record := strings.TrimSpace(step.Params["record"])
+	replay := strings.TrimSpace(step.Params["replay"])
+	if file != "" {
+		if replay != "" {
+			add("error", "network_mock_mode_conflict", "network.mock takes file or replay, not both")
+		}
+		recMode := strings.ToLower(record)
+		switch recMode {
+		case "", "false", "true", "missing":
+		default:
+			add("error", "network_mock_record_mode_invalid", "with file:, record must be true, false, or missing")
+		}
+		if recMode == "" || recMode == "false" {
+			if problem := lintFlowFile(file); problem != "" {
+				add("error", "network_mock_replay_missing", "the replay file does not exist yet: "+problem+"; record it first with --record-mocks or record: missing")
+			}
+		}
+	} else {
+		switch {
+		case record != "" && replay != "":
+			add("error", "network_mock_mode_conflict", "network.mock takes record or replay, not both")
+		case record == "" && replay == "":
+			add("error", "network_mock_mode_missing", "network.mock needs file: FILE, record: FILE, or replay: FILE")
+		}
+		if replay != "" {
+			if problem := lintFlowFile(replay); problem != "" {
+				add("error", "network_mock_replay_missing", "the replay file does not exist yet: "+problem+"; record it first with record:")
+			}
+		}
+		if replay == "" {
+			for _, key := range []string{"strict", "matchBody", "ignoreParams", "unmatched"} {
+				if step.Params[key] != "" {
+					add("error", "network_mock_option_requires_replay", key+" only applies to replay")
+				}
+			}
 		}
 	}
 	if raw := step.Params["unmatched"]; raw != "" {
 		if code, err := strconv.Atoi(raw); err != nil || !network.ValidStatus(code) {
 			add("error", "network_mock_unmatched_invalid", "unmatched must be an HTTP status between 100 and 599")
-		}
-	}
-	if replay == "" {
-		for _, key := range []string{"strict", "matchBody", "ignoreParams", "unmatched"} {
-			if step.Params[key] != "" {
-				add("error", "network_mock_option_requires_replay", key+" only applies to replay")
-			}
 		}
 	}
 	if kind := targetKind(cfg); kind != drivers.KindSim {

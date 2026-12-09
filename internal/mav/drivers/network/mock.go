@@ -48,6 +48,14 @@ type MockSpec struct {
 	// IgnoreParams are query parameters left out of the match, for values
 	// that change on every request (timestamps, nonces).
 	IgnoreParams []string
+	// Hosts restricts the mock to matching hostnames (wildcard patterns like
+	// "*.example.com"). Empty means all hosts are in scope.
+	Hosts []string
+	// IgnoreHosts excludes matching hostnames from the mock (wildcard patterns).
+	// In record mode, ignored hosts still reach the backend but are omitted from
+	// the saved HAR. In replay mode, ignored hosts are answered locally with
+	// Unmatched without touching the network and do not count as unmatched.
+	IgnoreHosts []string
 	// AddonPath is mav's addon; EventsPath and ReadyPath are its options.
 	AddonPath  string
 	EventsPath string
@@ -85,6 +93,12 @@ func MockArgs(spec MockSpec) ([]string, error) {
 		"--set", "http3=false",
 		"--set", "hardump="+spec.HARPath,
 	)
+	if len(spec.Hosts) > 0 {
+		args = append(args, "--set", "mav_mock_hosts="+strings.Join(spec.Hosts, ","))
+	}
+	if len(spec.IgnoreHosts) > 0 {
+		args = append(args, "--set", "mav_mock_ignore_hosts="+strings.Join(spec.IgnoreHosts, ","))
+	}
 	switch spec.Mode {
 	case MockRecord:
 		if spec.ReplayPath != "" || spec.MatchBody || len(spec.IgnoreParams) > 0 || spec.Unmatched != 0 {
@@ -108,6 +122,7 @@ func MockArgs(spec MockSpec) ([]string, error) {
 	args = append(args,
 		"--server-replay", spec.ReplayPath,
 		"--set", "server_replay_extra="+strconv.Itoa(unmatched),
+		"--set", "mav_mock_unmatched="+strconv.Itoa(unmatched),
 		"--set", "server_replay_reuse=true",
 		"--set", "server_replay_ignore_content="+strconv.FormatBool(!spec.MatchBody),
 		"--set", "connection_strategy=lazy",

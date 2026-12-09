@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+**`network.mock` snapshot-test mode (`file:` + `record: bool|missing`, `--record-mocks` / `MAV_RECORD_MOCKS`) and host filtering (`hosts`, `ignoreHosts`).**
+
+A flow can declare its mock once and switch between replaying and recording like
+snapshot tests, without editing YAML or removing replay options:
+
+```yaml
+- network.mock:
+    file: ../mocks/search.har
+    record: false            # false (default) | true | missing
+    strict: true             # tolerated (ignored) when recording
+    hosts: ["*.example.com"] # only record/replay these hosts
+    ignoreHosts: ["*.braze.com"]
+```
+
+`mav run <flow-or-dir> --record-mocks[=all|missing|none]` (or
+`MAV_RECORD_MOCKS=all|missing|none`) overrides every `network.mock` step in a
+flow or suite without touching any YAML file. `hosts` and `ignoreHosts` accept
+wildcard host patterns (e.g. `*.example.com`): in record mode ignored hosts still
+reach the backend but are omitted from the saved HAR; in replay mode they are
+answered locally with `unmatched` without touching the network and do not count
+as `unmatched` (so `strict: true` stays green despite third-party SDK noise).
+
 ## v0.36.1
 
 **`network.mock` ignores DNS lookups in its hermetic check and drops cancelled requests from recordings (#182, #183).**

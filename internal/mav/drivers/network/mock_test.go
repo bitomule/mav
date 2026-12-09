@@ -168,3 +168,36 @@ func TestMockArgsRejectsIncompleteSpecs(t *testing.T) {
 		}
 	}
 }
+
+func TestMockArgsHostFiltersAndUnmatchedOption(t *testing.T) {
+	rec := baseMockSpec(MockRecord)
+	rec.Hosts = []string{"*.wallapop.com", "api.wallapop.com"}
+	rec.IgnoreHosts = []string{"*.braze.com"}
+	recArgs, err := MockArgs(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recSets := setValues(recArgs)
+	if got := strings.Join(recSets["mav_mock_hosts"], ","); got != "*.wallapop.com,api.wallapop.com" {
+		t.Fatalf("record mav_mock_hosts = %q", got)
+	}
+	if got := strings.Join(recSets["mav_mock_ignore_hosts"], ","); got != "*.braze.com" {
+		t.Fatalf("record mav_mock_ignore_hosts = %q", got)
+	}
+
+	rep := baseMockSpec(MockReplay)
+	rep.ReplayPath = "/mocks/a.har"
+	rep.Unmatched = 503
+	rep.Hosts = []string{"*.wallapop.com"}
+	repArgs, err := MockArgs(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repSets := setValues(repArgs)
+	if got := strings.Join(repSets["mav_mock_hosts"], ","); got != "*.wallapop.com" {
+		t.Fatalf("replay mav_mock_hosts = %q", got)
+	}
+	if got := strings.Join(repSets["mav_mock_unmatched"], ","); got != "503" {
+		t.Fatalf("replay mav_mock_unmatched = %q", got)
+	}
+}

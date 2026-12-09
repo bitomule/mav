@@ -494,32 +494,49 @@ MAV starts it in a process group of its own and owns its lifetime:
 To run the app with no backend, record its traffic once and replay it. Put
 `network.mock` BEFORE `open` so launch requests are covered. Simulator only.
 
-```yaml
-- network.mock: { record: mocks/search.har }   # real backend, writes the HAR
-- open: {}
-```
+Prefer the snapshot-test form (`file:` + `record: false|true|missing`) so flows
+replay by default and can be re-recorded from the CLI without editing YAML:
 
 ```yaml
-- network.mock: { replay: mocks/search.har }   # no backend; unrecorded -> 404
+- network.mock:
+    file: mocks/search.har
+    record: false                # false (default) | true | missing
+    strict: true                 # tolerated (ignored) while recording
+    ignoreParams: [ts]
+    hosts: ["*.example.com"]     # allowlist (glob wildcards)
+    ignoreHosts: ["*.braze.com"] # denylist (excluded from HAR and strict)
 - open: {}
-# options: unmatched: 503, strict: true, matchBody: true, ignoreParams: [ts]
-- network.mock.stop: {}                        # optional; the run end stops it
+- network.mock.stop: {}          # optional; the run end stops it
 ```
+
+Override recording mode for a flow or suite without editing YAML:
+
+```bash
+mav run flow.yaml --record-mocks          # force record
+mav run flows/ --record-mocks=missing     # record only where HAR is missing
+MAV_RECORD_MOCKS=1 mav run flows/         # all | missing | none | 1 | 0
+```
+
+Legacy `record: FILE` / `replay: FILE` forms remain supported.
 
 - Only the run's simulator's apps are intercepted (mitmproxy local mode on
   that simulator's app folder); the app does not change. mav boots the
   simulator and installs mitmproxy's certificate.
+- `hosts` / `ignoreHosts` filter by glob pattern: in record mode, ignored hosts
+  still reach the backend but are omitted from the saved HAR; in replay mode,
+  they are answered locally with `unmatched` without touching the network and
+  counted as `mock_ignored` (never failing `strict: true`).
 - The recording replaces the named file only when the run passes (cancelled
   requests with status 0 are dropped as `mock_recording_dropped`); a failed run
   leaves it in the run directory (`mock_recording` on the fail line).
 - Matching: method, scheme, host, port, path, query; body only with
   `matchBody`; headers never. Equal requests get the recorded responses in
   order, then the last again.
-- The result line has `mock_replayed` and `mock_unmatched`; `report.json`
-  has `network_mock`; the run dir has `network-mock.json` with the first
-  unrecorded requests. `strict: true` fails with `network_mock_unmatched`.
-  A replay that reached any server always fails with
-  `network_mock_not_hermetic`.
+- The result line has `mock_replayed` and `mock_unmatched` (plus `mock_ignored`
+  when host filters exclude requests); `report.json` has `network_mock`; the
+  run dir has `network-mock.json` with the first unrecorded requests.
+  `strict: true` fails with `network_mock_unmatched`. A replay that reached any
+  server always fails with `network_mock_not_hermetic`.
 - Refusals: `network_mock_unsupported` (device or macOS),
   `network_mock_conflicts_capture` (with `network.start`),
   `network_mock_redirector_unavailable` (approve mitmproxy's network
