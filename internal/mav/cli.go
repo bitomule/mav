@@ -57,6 +57,9 @@ type CLI struct {
 	// run --skip-build` has to reach every `open` step the flow dispatches,
 	// and those go through this same value.
 	skipBuild bool
+	// recordMocks overrides every network.mock step in `mav run` (all,
+	// missing, or none), set by --record-mocks or MAV_RECORD_MOCKS.
+	recordMocks string
 	// launchExtras is the arguments and environment one flow `open` step adds
 	// to the recipe's launch. Set per step on a copy of the CLI.
 	launchExtras launchExtras
@@ -104,6 +107,11 @@ type CLI struct {
 
 func (c CLI) withSkipBuild(skip bool) CLI {
 	c.skipBuild = c.skipBuild || skip
+	return c
+}
+
+func (c CLI) withRecordMocks(mode string) CLI {
+	c.recordMocks = mode
 	return c
 }
 
@@ -645,7 +653,7 @@ Prefer accessibility ids. Use coordinates only when the tree is insufficient and
 	case "ui scrollUntil":
 		return "Usage: mav ui scrollUntil --id ID [--direction up] [--max-swipes 5]\n"
 	case "run":
-		return "Usage:\n  mav run flow.yaml [--param name=value]\n  mav run flows/ [more.yaml ...] [--include-tags a,b] [--exclude-tags c] [--continue-on-failure] [--junit report.xml]\n  mav run flow.yaml --run RUN_ID\n  mav run flow.yaml --skip-build\n  mav run flow.yaml --target UDID --target \"Exact Name\" [--jobs N]\n\n--skip-build applies to every open step in the flow: the launch recipe's build is skipped, app_path/install/launch still run. Build once, then run the whole matrix (one invocation per language) without rebuilding.\n"
+		return "Usage:\n  mav run flow.yaml [--param name=value]\n  mav run flows/ [more.yaml ...] [--include-tags a,b] [--exclude-tags c] [--continue-on-failure] [--junit report.xml]\n  mav run flow.yaml --run RUN_ID\n  mav run flow.yaml --skip-build\n  mav run flow.yaml --record-mocks[=all|missing|none]\n  mav run flow.yaml --target UDID --target \"Exact Name\" [--jobs N]\n\n--skip-build applies to every open step in the flow: the launch recipe's build is skipped, app_path/install/launch still run. Build once, then run the whole matrix (one invocation per language) without rebuilding.\n\n--record-mocks overrides every network.mock step in the flow or suite (default: all when bare; missing records only where the HAR does not exist; none forces replay). Also configurable via MAV_RECORD_MOCKS=all|missing|none.\n"
 	case "time":
 		return "Usage:\n  mav time freeze --at 2032-01-15T10:00:00Z\n  mav time travel --by +8d\n  mav time scale --factor 60\n  mav time status\n  mav time reset\n"
 	case "debug":
@@ -693,7 +701,7 @@ running proxy manually; mav does not bundle that flow.
 	case "network start":
 		return "Usage: mav network start [--har PATH] [--port PORT] [--run RUN_ID]\n\nStarts a simulator HAR capture through mitmproxy.\n"
 	case "network mock":
-		return "Usage: mav network mock --record FILE | --replay FILE [--unmatched N] [--strict] [--match-body] [--ignore-params a,b] [--run RUN_ID]\n\nRecords the simulator app's traffic against its real backend into a HAR file,\nor answers it from one with no backend: an unrecorded request gets N (404)\nwithout going to the network. Stop it with mav network stop.\n"
+		return "Usage: mav network mock --file FILE [--record[=true|false|missing]] | --record FILE | --replay FILE [--unmatched N] [--strict] [--match-body] [--ignore-params a,b] [--hosts a,b] [--ignore-hosts a,b] [--run RUN_ID]\n\nRecords the simulator app's traffic against its real backend into a HAR file,\nor answers it from one with no backend: an unrecorded request gets N (404)\nwithout going to the network. Stop it with mav network stop.\n"
 	case "network stop":
 		return "Usage: mav network stop [--run RUN_ID]\n\nStops the current HAR capture or network mock and summarizes it.\n"
 	case "network status":
@@ -5798,6 +5806,14 @@ func (c CLI) runFlow(ctx context.Context, opts GlobalOptions, args []string) err
 	// the artifact this whole invocation runs against, so every `open` the
 	// flow dispatches has to see it, including the ones that never asked.
 	c = c.withSkipBuild(hasFlag(args[1:], "--skip-build"))
+	recordMocks, recordMocksErr := parseRecordMocksFlag(args[1:])
+	if recordMocksErr != nil {
+		return Fail("network_mock_record_mode_invalid", map[string]string{
+			"error": recordMocksErr.Error(),
+			"next":  "use --record-mocks (or --record-mocks=all|missing|none) or MAV_RECORD_MOCKS=all|missing|none",
+		}).Write(c.Stdout)
+	}
+	c = c.withRecordMocks(recordMocks)
 	// The tree cache lives for this run. A flow declares its route, so a
 	// sequence of reads on one screen is the common shape and each of them
 	// costs 320 ms otherwise.

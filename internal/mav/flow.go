@@ -171,6 +171,8 @@ type flowStepPayload struct {
 	Strict         bool          `yaml:"strict"`
 	MatchBody      bool          `yaml:"matchBody"`
 	IgnoreParams   []string      `yaml:"ignoreParams"`
+	Hosts          []string      `yaml:"hosts"`
+	IgnoreHosts    []string      `yaml:"ignoreHosts"`
 	Port           string        `yaml:"port"`
 	PreferDriver   string        `yaml:"prefer-driver"`
 	ClearState     bool          `yaml:"clearState"`
@@ -441,6 +443,12 @@ func parseFlowStepNode(node yaml.Node) (FlowStep, error) {
 	}
 	if len(payload.IgnoreParams) > 0 {
 		params["ignoreParams"] = strings.Join(payload.IgnoreParams, ",")
+	}
+	if len(payload.Hosts) > 0 {
+		params["hosts"] = strings.Join(payload.Hosts, ",")
+	}
+	if len(payload.IgnoreHosts) > 0 {
+		params["ignoreHosts"] = strings.Join(payload.IgnoreHosts, ",")
 	}
 	put("port", payload.Port)
 	put("prefer-driver", payload.PreferDriver)

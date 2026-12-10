@@ -528,3 +528,81 @@ func sendTestDNSQuery(t *testing.T, addr string) {
 		t.Fatalf("read DNS reply: %v", err)
 	}
 }
+
+func TestNetworkMockHostFilteringRecordAndReplay(t *testing.T) {
+	mitmdump, err := exec.LookPath("mitmdump")
+	if err != nil {
+		t.Skip("mitmdump not installed")
+	}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"host": r.Host, "path": r.URL.Path})
+	}))
+	addr := backend.Listener.Addr().String()
+	_, port, _ := net.SplitHostPort(addr)
+	appURL := "http://127.0.0.1:" + port + "/app"
+	sdkURL := "http://localhost:" + port + "/sdk"
+	recording := filepath.Join(t.TempDir(), "mocks", "filtered.har")
+
+	// Record with ignoreHosts: ["localhost"] so SDK traffic still succeeds during
+	// recording but is excluded from the saved HAR.
+	run, cli, stop := mockIntegrationRun(t)
+	state := networkMockState{Mode: "record", Record: recording, IgnoreHosts: []string{"localhost"}}
+	proxy := launchIntegrationMock(t, cli, run, mitmdump, network.MockSpec{
+		Mode:        network.MockRecord,
+		IgnoreHosts: []string{"localhost"},
+	}, &state)
+	if status, _ := proxyGet(t, proxy, appURL); status != 200 {
+		t.Fatalf("record /app: status %d", status)
+	}
+	if status, _ := proxyGet(t, proxy, sdkURL); status != 200 {
+		t.Fatalf("record /sdk: status %d", status)
+	}
+	fields, err := cli.stopNetworkMock(run, true)
+	stop()
+	if err != nil {
+		t.Fatalf("stop record: %v %v", err, fields)
+	}
+	if fields["mock_recorded"] != "1" || fields["mock_ignored"] != "1" {
+		t.Fatalf("record fields = %v", fields)
+	}
+	savedHAR, err := os.ReadFile(recording)
+	if err != nil {
+		t.Fatalf("recording not saved: %v", err)
+	}
+	if !strings.Contains(string(savedHAR), "/app") || strings.Contains(string(savedHAR), "/sdk") {
+		t.Fatalf("saved HAR should contain /app and exclude /sdk:\n%s", savedHAR)
+	}
+
+	// Shut down backend and replay in strict mode: /app replays 200, /sdk is
+	// answered locally as ignored (404) without touching the network or failing strict.
+	backend.Close()
+	run2, cli2, stop2 := mockIntegrationRun(t)
+	defer stop2()
+	state2 := networkMockState{
+		Mode:        "replay",
+		Replay:      recording,
+		Unmatched:   404,
+		Strict:      true,
+		IgnoreHosts: []string{"localhost"},
+	}
+	proxy2 := launchIntegrationMock(t, cli2, run2, mitmdump, network.MockSpec{
+		Mode:        network.MockReplay,
+		ReplayPath:  recording,
+		Unmatched:   404,
+		IgnoreHosts: []string{"localhost"},
+	}, &state2)
+	if status, _ := proxyGet(t, proxy2, appURL); status != 200 {
+		t.Fatalf("replay /app: status %d", status)
+	}
+	if status, _ := proxyGet(t, proxy2, sdkURL); status != 404 {
+		t.Fatalf("replay /sdk: status %d, want 404", status)
+	}
+	fields2, err := cli2.stopNetworkMock(run2, true)
+	if err != nil {
+		t.Fatalf("strict replay with ignored host failed: %v %v", err, fields2)
+	}
+	if fields2["mock_replayed"] != "1" || fields2["mock_unmatched"] != "0" || fields2["mock_ignored"] != "1" {
+		t.Fatalf("replay fields = %v", fields2)
+	}
+}

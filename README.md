@@ -1150,37 +1150,48 @@ Flows can also control network capture explicitly:
 file once, and afterwards answers the app from that file with no backend at
 all. The app does not change: no build flag, no base URL to inject.
 
-```yaml
-# Record against the real backend. The mock goes BEFORE open, so the
-# requests the app makes at launch are recorded too.
-- network.mock: { record: mocks/search.har }
-- open: {}
-- tap: { id: search_button }
-- wait: { id: results, timeout: 10s }
-```
+The recommended way to write a mocked flow is **snapshot-test style**: declare
+`file:` once (replay by default), keep your replay options (`strict`,
+`ignoreParams`, `hosts`, `ignoreHosts`) in the YAML, and flip to recording from
+the CLI when you want to create or refresh the HAR:
 
 ```yaml
-# Replay. Nothing leaves the simulator: a request with no recording gets 404.
-- network.mock: { replay: mocks/search.har }
-- open: {}
-- tap: { id: search_button }
-- wait: { id: results, timeout: 10s }
-```
-
-```yaml
+# Snapshot-test style: put network.mock BEFORE open so launch requests are
+# covered too. By default (record: false) this replays from the HAR.
 - network.mock:
-    replay: mocks/search.har
-    unmatched: 503          # status for a request with no recording (default 404)
-    strict: true            # fail the run if any request had no recording
-    matchBody: true         # the request body has to match too
+    file: mocks/search.har
+    record: false                # false (default) | true | missing
+    unmatched: 503               # status for a request with no recording (default 404)
+    strict: true                 # fail the run if any in-scope request had no recording
+    matchBody: true              # the request body has to match too
     ignoreParams: [ts, nonce]
-- network.mock.stop: {}     # optional: without it the mock stops when the run ends
+    hosts: ["*.example.com"]     # allowlist: only record/replay matching hosts
+    ignoreHosts: ["*.braze.com"] # denylist: exclude noisy SDK hosts from HAR & strict
+- open: {}
+- tap: { id: search_button }
+- wait: { id: results, timeout: 10s }
+- network.mock.stop: {}          # optional: without it the mock stops when the run ends
 ```
 
-Paths are relative to the flow file. The CLI has the same thing:
-`mav network mock --record FILE | --replay FILE [--unmatched N] [--strict]
-[--match-body] [--ignore-params a,b] [--run ID]`, stopped with
-`mav network stop` and read with `mav network status`.
+Record or refresh mocks for one flow or an entire suite without editing YAML:
+
+```bash
+mav run flow.yaml --record-mocks          # force record (overrides record: false)
+mav run flows/ --record-mocks=missing     # record only flows whose HAR does not exist yet
+mav run flows/ --record-mocks=none        # force replay (overrides record: true)
+MAV_RECORD_MOCKS=1 mav run flows/         # same via env var (all|missing|none|1|0)
+```
+
+The explicit `record: FILE` and `replay: FILE` forms remain supported as well:
+
+```yaml
+- network.mock: { record: mocks/search.har }   # against the real backend
+- network.mock: { replay: mocks/search.har }   # no backend at all
+```
+
+Paths are relative to the flow file. The CLI has the same flags:
+`mav network mock --file FILE [--record[=true|false|missing]] | --record FILE | --replay FILE [--unmatched N] [--strict] [--match-body] [--ignore-params a,b] [--hosts a,b] [--ignore-hosts a,b] [--run ID]`,
+stopped with `mav network stop` and read with `mav network status`.
 
 How it works:
 
@@ -1191,29 +1202,48 @@ How it works:
   Reinstalling the app does not matter. mav boots the simulator if it has to
   and installs mitmproxy's certificate in it, so HTTPS is read too. Several
   runs can mock at once, each on its own simulator.
-- **Recording.** Every request goes to the real backend and is written to the
-  HAR; requests the app cancelled before getting a response (`status: 0`) are
-  dropped (`mock_recording_dropped`). The file the flow names is replaced only
-  when the run passes and something completed was recorded: a failed run never
-  overwrites a good recording, it leaves the new one in the run directory and
-  the report says where.
+- **Snapshot mode (`file:` + `--record-mocks`).** With `file:`, `record` can be
+  `false` (default: replay), `true` (always record), or `missing` (record if the
+  HAR does not exist yet, replay once it does). Replay options (`strict`,
+  `matchBody`, `ignoreParams`, `unmatched`) are tolerated and ignored while
+  recording, so switching between record and replay never requires editing the
+  rest of the step. `--record-mocks[=all|missing|none]` (or `MAV_RECORD_MOCKS`)
+  overrides every `network.mock` step in `mav run` (both single flows and
+  suites), including flows written with legacy `replay:`/`record:`.
+- **Host filtering (`hosts` / `ignoreHosts`).** Real apps talk to analytics,
+  attribution, and push SDKs (Braze, Adjust, DoubleClick, etc.) whose dynamic
+  payloads bloat HAR files and break `strict: true`. Both `hosts` (allowlist)
+  and `ignoreHosts` (denylist) accept case-insensitive glob patterns such as
+  `*.example.com` (and can be combined). During **record**, ignored hosts still
+  reach the real backend so the app behaves normally, but their entries are
+  omitted from the saved HAR. During **replay**, ignored hosts are answered
+  locally with `unmatched` (404 by default) without opening any network
+  connection, are counted under `mock_ignored`, and do **not** count as
+  `unmatched` (so `strict: true` stays green).
+- **Recording.** In-scope requests go to the real backend and are written to
+  the HAR; requests the app cancelled before getting a response (`status: 0`)
+  are dropped (`mock_recording_dropped`). The file the flow names is replaced
+  only when the run passes and something completed was recorded: a failed run
+  never overwrites a good recording, it leaves the new one in the run directory
+  and the report says where.
 - **Matching.** A request matches a recording on method, scheme, host, port,
   path and query. The body only counts with `matchBody: true`; headers never
   count. `ignoreParams` leaves out query parameters that change on every
   request. Equal requests get the recorded responses in order, and the last
   one again once they run out.
-- **Unrecorded requests** get `unmatched` (404) without going to the network,
-  and the report warns about them. With `strict: true` the run fails with
-  `network_mock_unmatched` and names them.
+- **Unrecorded requests** (for in-scope hosts) get `unmatched` (404) without
+  going to the network, and the report warns about them. With `strict: true`
+  the run fails with `network_mock_unmatched` and names them.
 - **Hermetic.** A replay that opened a connection to any server fails the run
   with `network_mock_not_hermetic`, whatever else happened: it is a bug in mav
   or its configuration, never something to pass in silence.
 - **Results.** The run's result line gets `mock_replayed` and `mock_unmatched`
-  (`mock_recorded` and `mock_recording` when recording), `report.json` a
-  `network_mock` section, and the run directory `network-mock.json` (the
-  counters and the first unrecorded requests) and `network-mock.jsonl` (one
-  line per request). What a replay served is in `network.har`, so the report's
-  network section shows it as for a capture.
+  (`mock_recorded` and `mock_recording` when recording, plus `mock_ignored`
+  when host filters excluded requests), `report.json` a `network_mock` section,
+  and the run directory `network-mock.json` (the counters and the first
+  unrecorded requests) and `network-mock.jsonl` (one line per request). What a
+  replay served is in `network.har`, so the report's network section shows it
+  as for a capture.
 - **Limits.** Simulator only: a device or a Mac app is refused with
   `network_mock_unsupported`. One mock per run, and not together with
   `network.start` (`network_mock_conflicts_capture`).
