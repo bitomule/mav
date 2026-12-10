@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.37.0
 
 **`network.mock` snapshot-test mode (`file:` + `record: bool|missing`, `--record-mocks` / `MAV_RECORD_MOCKS`) and host filtering (`hosts`, `ignoreHosts`).**
 
@@ -843,7 +843,7 @@ Also measured: the untrusted-text preamble was costing about 8 hits in 40 under
 the old wording. Under the new one it costs nothing, so the defence stays without
 a trade.
 
-## Unreleased
+## v0.37.0
 
 ### `goto` reads the goal as a description again, and stops losing the first of three
 
@@ -1006,7 +1006,7 @@ returns the right category 10/10. The defect documented there does not exist on
 the screen anyone looks at. When fixture and live screen disagree, the live screen
 decides.
 
-## Unreleased
+## v0.37.0
 
 ### `find` works outside a flow, and `type` stops typing its own selector
 
