@@ -673,6 +673,22 @@ process or cross-app surface is in front (PHPicker, App Tracking Transparency,
 permission prompts, SpringBoard, iOS 26 service processes). System-tree
 inspection is simulator-only.
 
+You rarely need `--include-system` to act on system UI. On a simulator,
+`mav ui tap --text/--id`, `mav ui wait` and the flow `tap`, `wait`/`assert`,
+`when: visible` and `whileNotVisible` fall back to that same system tree when
+the app tree has no match (and, for a tap by text, no web control matches
+either): the "“App” Wants to Use “example.com” to Sign In" alert of
+`ASWebAuthenticationSession`, the first-keyboard tip, a permission prompt. The
+order is always app, then web content, then system, so an app match wins. In the
+system tree an exact label beats a title or value, and a button beats static
+text; the element is tapped at the centre of its frame. The ok line (and the
+flow step record) says `source=system`. `mav ui tree` itself stays app-only by
+default. A physical device keeps its old behaviour and errors.
+
+```bash
+mav ui tap --text Continue   # ok cmd=ui.tap ... source=system via=system x=275 y=519 role=button
+```
+
 If `mav ui tap --text X` fails because AXe sees `X` as a value/placeholder but
 not as a label, MAV reports `ui_tap_text_no_label_match` with `matched_value`.
 Prefer stable accessibility ids when possible.

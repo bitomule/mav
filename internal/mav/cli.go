@@ -78,6 +78,11 @@ type CLI struct {
 	// never reach the step record inside `mav run`.
 	tapFallbackSink *map[string]string
 
+	// systemMatchSink, when set, is raised by a condition that missed in the
+	// app tree and matched in the system tree (system_fallback.go), so a wait
+	// can say source=system on its ok line.
+	systemMatchSink *bool
+
 	// background holds the helpers a flow started with a background exec
 	// step (exec_background.go). runFlow stops whatever is left when the run
 	// ends, however it ends.
@@ -590,7 +595,7 @@ Selects a physical iOS device and switches target_kind to device.
 	case "capture":
 		return "Usage: mav capture [--name NAME] [--run RUN_ID]\n"
 	case "ui tree":
-		return "Usage: mav ui tree [--prefer-driver auto|axe] [--include-system] [--agent] [--with-frame] [--point X,Y]\n\nPrints compact screen metadata followed by bounded node lines with id, label, role, value, enabled, subrole, title, pid, focused, and frame when available. --include-system asks the system/SpringBoard tree via baguette when a system service, permission prompt, or cross-app view is in front. Simulator only.\n\n--agent emits a ranked 40-element view that puts focused + actionable elements first and drops frame to save tokens. Combine with --with-frame to keep coordinates.\n\n--point X,Y prints only the element under that point. It reaches into web pages and sign-in sheets, which the full tree shows only as a host view; mav ui web lists their controls.\n"
+		return "Usage: mav ui tree [--prefer-driver auto|axe] [--include-system] [--agent] [--with-frame] [--point X,Y]\n\nPrints compact screen metadata followed by bounded node lines with id, label, role, value, enabled, subrole, title, pid, focused, and frame when available. --include-system asks the system/SpringBoard tree via baguette when a system service, permission prompt, or cross-app view is in front. Simulator only. Without it the tree stays app-only, but you rarely need it to act: on a simulator, ui tap --text/--id, ui wait and the flow tap, wait, when: visible and whileNotVisible fall back to the system tree when the app has no match (alerts such as a sign-in prompt, the keyboard tip), and say source=system when they used it.\n\n--agent emits a ranked 40-element view that puts focused + actionable elements first and drops frame to save tokens. Combine with --with-frame to keep coordinates.\n\n--point X,Y prints only the element under that point. It reaches into web pages and sign-in sheets, which the full tree shows only as a host view; mav ui web lists their controls.\n"
 	case "ui web":
 		return webHelp
 	case "ui find":
@@ -625,6 +630,8 @@ Refuses to consult a model when CI is set.
 Prefer accessibility ids. Use coordinates only when the tree is insufficient and a screenshot makes the target unambiguous.
 
 --text also reaches the controls of web content the tree cannot see (web views, Safari, sign-in sheets) when the tree has no match; see mav help ui web.
+
+On a simulator, --text and --id fall back to system UI (alerts and prompts drawn outside the app, such as a sign-in prompt or the keyboard tip) when neither the app tree nor web content has a match: the element is read from the system tree (the one mav ui tree --include-system prints) and tapped at its centre. The ok line says source=system. A match in the app always wins; an exact label wins over other text, and a button over static text.
 `
 	case "ui type":
 		return "Usage: mav ui type TEXT [--delay-per-char 100ms] | --stdin | --file PATH [--prefer-driver auto|axe]\n"
@@ -649,6 +656,8 @@ Prefer accessibility ids. Use coordinates only when the tree is insufficient and
   mav ui wait --id ID [--timeout 5s]
   mav ui wait --text TEXT [--timeout 5s]
   mav ui wait --value VALUE [--timeout 5s]
+
+On a simulator a target the app tree does not have is also looked for in system UI (alerts and prompts drawn outside the app); the ok line then says source=system.
 `
 	case "ui scrollUntil":
 		return "Usage: mav ui scrollUntil --id ID [--direction up] [--max-swipes 5]\n"
@@ -5367,7 +5376,10 @@ func (c CLI) uiWait(ctx context.Context, opts GlobalOptions, cfg Config, args []
 		}
 	}
 	params := map[string]string{"id": id, "text": text, "value": value, "timeout": timeout.String()}
-	if err := c.waitForFlowConditionWithPrefer(ctx, params, nil, prefer); err != nil {
+	var fromSystem bool
+	waiter := c
+	waiter.systemMatchSink = &fromSystem
+	if err := waiter.waitForFlowConditionWithPrefer(ctx, params, nil, prefer); err != nil {
 		fields := map[string]string{}
 		for key, raw := range params {
 			if raw != "" {
@@ -5387,6 +5399,9 @@ func (c CLI) uiWait(ctx context.Context, opts GlobalOptions, cfg Config, args []
 		if raw != "" && key != "timeout" {
 			fields[key] = raw
 		}
+	}
+	if fromSystem {
+		fields["source"] = "system"
 	}
 	return c.OK("ui.wait", fields).Write(c.Stdout)
 }
@@ -6836,7 +6851,7 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 		sub.tapFallbackSink = &fallback
 		err := sub.uiTap(ctx, GlobalOptions{PreferDriver: prefer}, cfg, args)
 		fields := copyParams(step.Params)
-		for _, key := range []string{"selector_via", "selector_error", "next"} {
+		for _, key := range []string{"selector_via", "selector_error", "source", "next"} {
 			if value := fallback[key]; value != "" && fields[key] == "" {
 				fields[key] = value
 			}
@@ -7028,8 +7043,14 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 		if !step.Where.IsZero() {
 			all = append(all, flowConditionFromSelector(step.Where))
 		}
-		err := c.waitForConditionSet(ctx, step.Params, nil, all, step.Not, prefer)
+		var fromSystem bool
+		waiter := c
+		waiter.systemMatchSink = &fromSystem
+		err := waiter.waitForConditionSet(ctx, step.Params, nil, all, step.Not, prefer)
 		fields := mergeAXTreeStuckFields(copyParams(step.Params), err)
+		if err == nil && fromSystem && step.Not == nil {
+			fields["source"] = "system"
+		}
 		for k, v := range c.waitTimeoutWebFields(ctx, err, step.Params, all, step.Not) {
 			fields[k] = v
 		}
@@ -7924,6 +7945,10 @@ func (c CLI) waitForConditionSet(ctx context.Context, params map[string]string, 
 	}
 	deadline := time.Now().Add(timeout)
 	for {
+		if c.systemMatchSink != nil {
+			// Only the poll that decided the wait says where it matched.
+			*c.systemMatchSink = false
+		}
 		ok, err := c.evaluateConditionSet(ctx, params, any, all, not, prefer)
 		if err != nil {
 			if err.Error() != "tree_failed" && err.Error() != "ui_not_stable" {
@@ -8256,7 +8281,13 @@ func (c CLI) evaluateSingleConditionWithPrefer(ctx context.Context, condition Fl
 		}
 		return first != "" && first == hashElements(ExtractElements(secondTree.Result.Stdout)), nil
 	}
-	return flowConditionMatchesElements(elements, condition), nil
+	if flowConditionMatchesElements(elements, condition) {
+		return true, nil
+	}
+	// Not in the app: an alert, sheet or prompt drawn by the system is not in
+	// its tree, and a wait for its button would otherwise time out while the
+	// button is on screen (system_fallback.go).
+	return c.systemConditionMatches(ctx, cfg, condition), nil
 }
 
 func flowConditionMatchesElements(elements []Element, condition FlowCondition) bool {
@@ -8300,6 +8331,27 @@ func parseElementFrame(frame string) (float64, float64, float64, float64, bool) 
 	}
 	if _, err := fmt.Sscanf(frame, "{{%f,%f},{%f,%f}}", &x, &y, &width, &height); err == nil {
 		return x, y, width, height, true
+	}
+	// baguette's system tree carries its frame as an object, which the tree
+	// walk prints as Go formats a map: "map[height:48 width:140 x:205 y:495]".
+	if inner, ok := strings.CutPrefix(frame, "map["); ok && strings.HasSuffix(inner, "]") {
+		values := map[string]float64{}
+		for _, pair := range strings.Fields(strings.TrimSuffix(inner, "]")) {
+			key, raw, found := strings.Cut(pair, ":")
+			if !found {
+				continue
+			}
+			if v, err := strconv.ParseFloat(raw, 64); err == nil {
+				values[key] = v
+			}
+		}
+		xv, okX := values["x"]
+		yv, okY := values["y"]
+		wv, okW := values["width"]
+		hv, okH := values["height"]
+		if okX && okY && okW && okH {
+			return xv, yv, wv, hv, true
+		}
 	}
 	return 0, 0, 0, 0, false
 }

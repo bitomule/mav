@@ -194,8 +194,17 @@ func (c CLI) webTapFallback(ctx context.Context, cfg Config, req Automation, tap
 	plain := byLabelOnly && spec.Count <= 1 && spec.Touches <= 1 && spec.Duration == 0 && !spec.SemanticPress &&
 		spec.TapStyle == "" && spec.PreDelayMs == 0 && spec.PostDelayMs == 0 &&
 		!contextRequested(req.Context) && !contextRequested(cfg.InputContext)
+	// The system tree is the last place a selector is looked for: after the
+	// app tree (which already missed) and after the web content, and only
+	// where the web content names no control (see system_fallback.go).
+	system := func() (map[string]string, bool, error) {
+		return c.systemTapFallback(ctx, cfg, req, spec)
+	}
 	web, version, ok := c.webContentDriver(ctx, cfg)
 	if !ok {
+		if okFields, handled, err := system(); handled {
+			return okFields, handled, err
+		}
 		fields := c.webContentFieldsWith(ctx, cfg, web, version, ok, nil)
 		if fields == nil {
 			return nil, false, nil
@@ -205,13 +214,18 @@ func (c CLI) webTapFallback(ctx context.Context, cfg Config, req Automation, tap
 	target := targetFromConfig(cfg)
 	snapshot, snapErr := web.WebReferenceSnapshot(ctx, target)
 	if snapErr != nil {
-		return nil, false, nil
+		return system()
 	}
 	controls := webControlsOf(snapshot)
 	if len(controls) == 0 {
-		return nil, false, nil
+		return system()
 	}
 	matches := matchWebControls(controls, spec.Selector.Text, spec.ElementType)
+	if len(matches) == 0 {
+		if okFields, handled, err := system(); handled {
+			return okFields, handled, err
+		}
+	}
 	if !plain || len(matches) == 0 {
 		fields := map[string]string{
 			"web_controls": strconv.Itoa(len(controls)),
@@ -250,9 +264,9 @@ func (c CLI) webTapFallback(ctx context.Context, cfg Config, req Automation, tap
 			map[string]string{"web_ref": match.Ref})
 	}
 	if c.tapFallbackSink != nil {
-		*c.tapFallbackSink = map[string]string{"selector_via": "web"}
+		*c.tapFallbackSink = map[string]string{"selector_via": "web", "source": "web"}
 	}
-	fields := map[string]string{"driver": axe.ID, "via": "web", "web_ref": match.Ref, "web_role": match.Role}
+	fields := map[string]string{"driver": axe.ID, "source": "web", "via": "web", "web_ref": match.Ref, "web_role": match.Role}
 	if result.Receipt != nil {
 		if b, err := json.Marshal(result.Receipt); err == nil {
 			fields["receipt"] = string(b)

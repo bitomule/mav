@@ -1428,6 +1428,11 @@ not a gate.
 AXe is the fast semantic driver, but it can miss system-process UI, PHPicker,
 permission alerts, non-accessibility wrapper views, and text-field placeholders.
 Use `mav ui tree --include-system` (simulator-only) for system-process UI.
+You do not need it to act: on a simulator, `ui tap --text/--id`, `ui wait` and
+flow `tap`, `wait`, `when: visible` and `whileNotVisible` fall back to the
+system tree when the app tree (and, for a tap by text, web content) has no
+match, e.g. the ASWebAuthenticationSession "Wants to Use ... to Sign In" alert
+or the keyboard tip. The ok line says `source=system`. An app match always wins.
 
 If `mav ui tap --text X` returns `ui_tap_text_no_label_match`, AXe found `X` as
 a value/placeholder but not as a label. Prefer a stable id or use coordinates

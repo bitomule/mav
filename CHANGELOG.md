@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+**Actions and conditions fall back to system UI on a simulator.**
+
+`mav ui tap --text/--id`, `mav ui wait` and the flow `tap` (optional included),
+`wait`/`assert`, `when: visible` and `whileNotVisible` used to look only at the
+app tree (and web content for `--text`), so a system alert such as
+ASWebAuthenticationSession's "Wants to Use … to Sign In" or the first-keyboard
+tip failed with `tap_failed` or timed out while `mav ui tree --include-system`
+listed it. When the app tree and web content have no match they now look in the
+system tree (baguette): an exact label beats other text, a button beats static
+text, and the element is tapped at its centre. Ok lines and flow step records
+say `source=system` (and web fallbacks now also say `source=web`). `mav ui tree`
+stays app-only by default; physical devices are unchanged.
+
 ## v0.37.0
 
 **`network.mock` snapshot-test mode (`file:` + `record: bool|missing`, `--record-mocks` / `MAV_RECORD_MOCKS`) and host filtering (`hosts`, `ignoreHosts`).**

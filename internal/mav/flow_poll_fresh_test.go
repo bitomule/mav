@@ -27,7 +27,9 @@ func TestWaitUntilSeesAChangeThatArrivesAfterTheFirstPoll(t *testing.T) {
 	if err != nil {
 		t.Fatalf("waitUntil kept polling a cached tree: %v", err)
 	}
-	if n := countCalls(runner.commands, "describe-ui"); n != 2 {
+	// The app tree only: the first poll, which missed, also looks in the
+	// system tree (baguette's describe-ui), and that read is not a poll.
+	if n := countCalls(runner.commands, "axe --output json describe-ui"); n != 2 {
 		t.Fatalf("describe-ui calls=%d, want 2 (one per poll)", n)
 	}
 }
