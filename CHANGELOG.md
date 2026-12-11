@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.38.0
 
 **Actions and conditions fall back to system UI on a simulator.**
 
