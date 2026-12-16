@@ -546,6 +546,38 @@ Legacy `record: FILE` / `replay: FILE` forms remain supported.
 - Recordings keep tokens and cookies as they were: use test accounts and
   clean the HAR before committing it.
 
+### Asserting a request
+
+`network.mock.assert` checks the mock's request log, so a flow can say the app
+made a request, or did not, without an `exec` step and without waiting on a
+loading spinner that a replay answers too fast to see.
+
+```yaml
+- tap: { id: buy_button }
+- network.mock.assert:
+    url: "/api/items/details?item_id=abc"  # or urlRegex: "/details\\?item_id=[a-z]+"
+    method: GET          # optional, any case
+    served: true         # default true
+    timeout: 5s          # served: true waits up to this (default 5s)
+- network.mock.assert: { url: "/api/track", served: false }
+```
+
+- `url` is a path or a full URL. The path must be equal (no prefix match). A
+  full URL also needs the same scheme and host. Each query parameter given
+  must be in the request: `k=v` exactly v, `k=` an empty value, a bare `k` any
+  value. Other parameters of the request are ignored. `urlRegex` instead is a
+  Go regular expression searched in the full request URL; use one, not both.
+- `served: true` passes when a matching request was answered by the mock
+  (replayed, or recorded when recording). An `unmatched` or `ignored` request
+  does not count. `served: false` passes when no matching request is in the
+  log at all; with a `timeout` it watches that long and fails at the first
+  match (default: check once).
+- The log covers the whole run since the mock started, also after
+  `network.mock.stop`.
+- Fails with `network_mock_assert_failed` (`seen` lists matching requests,
+  `same_path` requests whose query or method differ, `requests` the total) or
+  `network_mock_assert_without_mock` when the run has no mock.
+
 ## Evidence
 
 Use evidence when the user needs proof of verification:

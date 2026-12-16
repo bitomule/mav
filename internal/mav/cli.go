@@ -7119,6 +7119,8 @@ func (c CLI) executeFlowStepWithOptions(ctx context.Context, opts GlobalOptions,
 		return c.startNetworkMock(ctx, run, step.Params)
 	case "network.mock.stop":
 		return c.stopNetworkMock(run, true)
+	case "network.mock.assert":
+		return c.assertNetworkMock(ctx, run, step.Params)
 	case "network.stop":
 		err := c.withStdout(io.Discard).networkStop(ctx, GlobalOptions{}, []string{"--run", run.ID})
 		return map[string]string{"run": run.ID}, outputErr(err, "network_stop_failed")

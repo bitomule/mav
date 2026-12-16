@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+**`network.mock.assert`: assert that the app made, or did not make, a request.**
+
+A flow with `network.mock` could only check the mock's request log with an
+`exec` step (and `allow_shell: true`), or guess from a loading state that a
+replay answers too fast to see. `network.mock.assert` reads the log itself:
+
+```yaml
+- network.mock.assert:
+    url: "/api/items/details?item_id=abc"  # or urlRegex
+    method: GET
+    served: true      # false: no matching request at all
+    timeout: 5s
+```
+
+`url` needs an equal path, the same scheme and host when it is a full URL, and
+each query parameter it names (`k=v` exact, `k=` empty, bare `k` any value).
+`served: true` passes when the mock replayed (or recorded) a matching request
+and waits up to `timeout` (default 5s); `served: false` passes when no matching
+request was seen, replayed, unmatched or ignored. Failures are
+`network_mock_assert_failed` (with what was seen) and
+`network_mock_assert_without_mock`. Lint checks the step.
+
 ## v0.38.0
 
 **Actions and conditions fall back to system UI on a simulator.**
