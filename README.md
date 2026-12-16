@@ -898,6 +898,7 @@ network.stop
 network.status
 network.mock
 network.mock.stop
+network.mock.assert
 evidence.start
 evidence.step
 evidence.stop
@@ -1263,6 +1264,43 @@ How it works:
 - **Limits.** Simulator only: a device or a Mac app is refused with
   `network_mock_unsupported`. One mock per run, and not together with
   `network.start` (`network_mock_conflicts_capture`).
+
+Assert that the app made a request, or did not, with `network.mock.assert`.
+It reads the mock's request log, so it needs no `exec` step and does not
+depend on a loading state that a replay answers too fast to see:
+
+```yaml
+- tap: { id: buy_button }
+- network.mock.assert:
+    url: "/api/items/details?item_id=abc"
+    method: GET          # optional, any case
+    served: true         # default true
+    timeout: 5s          # served: true waits up to this long (default 5s)
+- network.mock.assert: { urlRegex: "/api/track", served: false }
+```
+
+- **`url`** is a path (`/api/items`) or a full URL (`https://api.example.com/api/items`).
+  The request's path must be equal to it, not start with it. A full URL also
+  needs the same scheme and host. Each query parameter in `url` must be in
+  the request: `k=v` needs exactly `v`, `k=` needs an empty value, and a bare
+  `k` accepts any value. Parameters the request has and `url` does not name
+  are ignored. So `?item_id=` does not match `?item_id=abc`; write `?item_id`
+  for any value.
+- **`urlRegex`** is a Go regular expression searched (not anchored) in the
+  full request URL as logged. A step takes `url` or `urlRegex`, not both.
+- **`served: true`** passes when a matching request was answered by the mock:
+  replayed, or recorded when the mock records. A request that was `unmatched`
+  or on an ignored host does not count. It waits up to `timeout` for one.
+- **`served: false`** passes when no matching request is in the log at all,
+  answered or not. Without `timeout` it checks once; with one it watches that
+  long and fails at the first match.
+- The log covers the whole run since the mock started, and stays readable
+  after `network.mock.stop`. The step is recorded in the run's steps like any
+  other. It fails with `network_mock_assert_failed` and lists what it saw
+  (`seen`: matching requests and how they were answered, `same_path`: requests
+  to the same path whose query or method differ, `requests`: the total), or
+  with `network_mock_assert_without_mock` when the run has no mock. Lint
+  checks the step and warns when no `network.mock` comes before it.
 
 What it does not cover:
 

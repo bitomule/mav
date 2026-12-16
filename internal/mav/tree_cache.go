@@ -241,7 +241,7 @@ func (g elementGuard) Unique(elements []Element) (Element, bool) {
 func isReadOnlyFlowAction(action string) bool {
 	switch action {
 	case "tree", "assert", "assertCount", "extract", "capture", "verify",
-		"logs", "crashes", "report", "network.status", "time.status",
+		"logs", "crashes", "report", "network.status", "network.mock.assert", "time.status",
 		"app.list", "clipboard.read", "evidence.step":
 		return true
 	}

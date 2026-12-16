@@ -1191,6 +1191,10 @@ func lintNetworkMockFlow(flow Flow) []flowLintIssue {
 				}
 			case "network.mock.stop":
 				mockActive = false
+			case "network.mock.assert":
+				if mocks == 0 {
+					issues = append(issues, flowLintIssue{Severity: "warning", Step: index, Code: "network_mock_assert_without_mock", Message: "no network.mock step comes before this assert; it fails unless a mock was started outside the flow"})
+				}
 			case "network.start":
 				captures++
 				if mocks > 0 {

@@ -207,6 +207,9 @@ type flowStepPayload struct {
 	Preserve       bool            `yaml:"preserve"`
 	TimeControl    bool            `yaml:"timeControl"`
 	URL            string          `yaml:"url"`
+	URLRegex       string          `yaml:"urlRegex"`
+	Method         string          `yaml:"method"`
+	Served         string          `yaml:"served"`
 	Latitude       string          `yaml:"latitude"`
 	Longitude      string          `yaml:"longitude"`
 	Appearance     string          `yaml:"appearance"`
@@ -459,6 +462,9 @@ func parseFlowStepNode(node yaml.Node) (FlowStep, error) {
 	put("by", payload.By)
 	put("factor", payload.Factor)
 	put("url", payload.URL)
+	put("urlRegex", payload.URLRegex)
+	put("method", payload.Method)
+	put("served", payload.Served)
 	put("latitude", payload.Latitude)
 	put("longitude", payload.Longitude)
 	put("appearance", payload.Appearance)
@@ -939,7 +945,7 @@ func isSupportedFlowAction(action string) bool {
 		"debug.attach", "debug.wait", "debug.break", "debug.eval", "debug.step", "debug.detach",
 		"delay", "sleep", "wait", "assert", "assertCount", "waitUntil", "scrollUntil", "capture", "extract", "verify",
 		"evidence.start", "video.start", "evidence.step", "evidence.stop", "video.stop",
-		"network.start", "network.stop", "network.status", "network.mock", "network.mock.stop",
+		"network.start", "network.stop", "network.status", "network.mock", "network.mock.stop", "network.mock.assert",
 		"logs", "exec", "exec.stop", "crashes", "report":
 		return true
 	default:

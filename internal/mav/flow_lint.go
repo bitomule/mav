@@ -85,6 +85,7 @@ func lintFlowStep(index int, step FlowStep, cfg Config) []flowLintIssue {
 		issues = append(issues, flowLintIssue{Severity: severity, Step: index, Code: code, Message: message})
 	}
 	lintNetworkMockStep(step, cfg, add)
+	lintNetworkMockAssertStep(step, add)
 	switch step.Action {
 	case "delay", "sleep":
 		if _, err := time.ParseDuration(step.Params["duration"]); err != nil {
