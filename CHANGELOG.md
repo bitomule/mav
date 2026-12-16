@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.39.0
 
 **`network.mock.assert`: assert that the app made, or did not make, a request.**
 
