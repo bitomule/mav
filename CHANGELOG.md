@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+**The skill keeps a cleanup ledger.** What a verification starts or changes (a
+proxy, a flag, a hook, a permission) is written down when it starts and undone at
+the end, newest first, also when the run fails. A check on a surface that cannot
+see the change is no longer evidence: the report says `not verified on <surface>:
+<why>`.
+
 ## v0.39.0
 
 **`network.mock.assert`: assert that the app made, or did not make, a request.**
