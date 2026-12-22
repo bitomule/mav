@@ -630,6 +630,30 @@ Use evidence when the user needs proof of verification:
    `[video](/path/to/repo/.mav/runs/<run-id>/video.mov)` and
    `[after-toggle](/path/to/repo/.mav/runs/<run-id>/steps/02_after-toggle.png)`.
 
+A check on a surface that cannot see the change is not evidence. The accessibility
+tree does not show a color or a clipped layout, a mocked response says nothing about
+the real server, and a build without the change proves nothing about it. Do not
+report such a check as passed: write `not verified on <surface>: <why>` in the report.
+
+## Cleanup ledger
+
+Undo what a verification starts or changes, whether it passes, fails or stops
+halfway:
+
+1. Keep a list for the run, such as `<run-dir>/cleanup.md`. Add a line **when you
+   start or change something, not at the end**: what it is, its previous value, and
+   the command that undoes it. This covers a proxy, a mock backend, a feature flag, a
+   debug hook, an environment variable, a simulator permission, the appearance, the
+   status bar, the location or the clock.
+2. At the end, undo the list **from the newest entry to the oldest**: a later change
+   can depend on an earlier one. Put back the previous value, not a default you assume.
+3. Mark each line as undone only after checking it, and say in the report what was
+   undone and what could not be.
+
+`mav stop` and `mav run` already stop the streams the run owns; the list is for
+everything else. Stop only what you started: a process, proxy or simulator that was
+already there belongs to someone else.
+
 ## Evidence Report Standard
 
 MAV reports must be built like visual explainers: dense, visual, and explicit
