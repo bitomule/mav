@@ -228,8 +228,7 @@ entirely.
    install. Use `mav open --skip-build` when the app is already built and the
    launch recipe's `build` step would only rebuild the same artifact --
    `app_path`, `install` and `launch` still run. Use `mav open --no-relaunch`
-   when the app was launched manually with custom `SIMCTL_CHILD_*` environment
-   and MAV should only attach to the app already in front. This creates
+   when MAV should only attach to the app already in front. This creates
    `.mav/runs/<run-id>/` and starts `logs.txt`.
    MAV captures a filtered unified log stream for MAV probes and app-process
    logs when `process_name` is configured. On physical devices, generated
@@ -244,10 +243,10 @@ entirely.
    words>"`.** It answers with one element or with nothing, and nothing is a
    real answer — it means read the tree yourself. Two reasons to reach for it
    before the tree:
-   - `mav ui tree` prints **at most 80 nodes**. Real screens run past that (an
-     iOS Settings screen measured at 213), and everything past 80 is announced
-     by a single `node_more` line and otherwise not shown. `find` reads the
-     whole extraction, so it can resolve elements the tree does not print.
+   - `mav ui tree` prints **every node**, about 110 bytes each, and real screens
+     are long (an iOS Settings screen measured 177 nodes, 20 KB). `find` reads
+     that same tree and returns one element, so the screen stays out of your
+     context.
    - It replaces `mav ui tree | grep`, **not your judgement**. It never returns
      an element it is unsure of, and never returns one that destroys something
      unless your own words asked for that. Read `resolved_by` first: `literal`
@@ -275,7 +274,7 @@ entirely.
 
    Use `mav ui tree` to understand a screen you do not yet have a target on, or
    whenever `find` returns `none`. It prints compact screen metadata followed by
-   bounded `node ...` lines with ids, labels, roles, values, enabled state,
+   one `node ...` line per element with ids, labels, roles, values, enabled state,
    subroles, titles, pids, focus state, and frames when available.
    Treat this as the primary structured UI source for agents; do not ask for
    `--json`. Add `--agent` for a ranked 40-element view that puts focused and
@@ -294,57 +293,53 @@ entirely.
    under `.mav/runs/<run-id>/captures/`, and `--name` gives the client and report
    a stable, readable proof point such as `largest-videos-after-pinch`.
 7. **Prefer a selector tap over a coordinate tap, and do not read `ok` as
-   "it tapped".** `ui tap --x --y` and `ui swipe` report `delivered=unconfirmed`
-   because the driver accepting a gesture has been measured to mean nothing:
-   on iOS 26.3 simulator slots a coordinate tap prints success and the tree is
-   identical either side, while a tap by `--text` on the same element in the
-   same second works. Add `--verify` when the answer matters; it costs a tree
-   read and returns `verified=changed|unchanged`.
+   "it tapped".** For `ui tap --x --y` and `ui swipe`, `ok` means the driver accepted
+   the gesture, not that the app reacted; some routes say so with
+   `delivered=unconfirmed`. Add `--verify` when the answer matters; it costs a
+   tree read and returns `verified=changed|unchanged`.
 
    Use `mav ui tap/type/erase/hideKeyboard/swipe/longPress/wait/scrollUntil`
    for manual exploration. Prefer accessibility identifiers first (`--id`).
-   `mav ui erase --focused` clears a focused field: AXe on simulator, sending
-   Backspace once per character and re-reading the field from the tree between
-   rounds until it stops shrinking, so a whole field empties rather than half
+   `mav ui erase --focused` clears a focused field: AXe on simulators and
+   physical devices, sending Backspace once per character and re-reading the
+   field from the tree between rounds until it stops shrinking, so a whole field
+   empties rather than half
    of it. On macOS the driver sets the field to the empty value, which does not
    depend on the field holding focus. `mav ui erase --find "<the field>"` names
    the field in words instead: it taps it to take focus first, because no
    driver can be told which field to empty.
 
-   **`erase` now checks its own work, so the `ok` line is evidence.** It used
-   to report `ok` and delete nothing — measured 22 sep on iPhone 17 Pro / iOS
-   26.3, because baguette's HID keyboard delivers nothing there while `axe key
-   42`, the same keycode, deletes. baguette no longer offers the capability and
-   erase no longer reports what it has not read back: a field that will not
+   **`erase` checks its own work, so its `ok` line is evidence.** It reads the
+   field back and never reports what it has not seen: a field that will not
    take a probe character answers `ui_erase_no_focus`, one that takes it and
    will not give it back answers `ui_erase_ineffective` with the surviving
    value, an unreadable tree answers `ui_erase_unverifiable`, and a screen with
    no editable field answers `ui_erase_no_field`. A field that was already
    empty answers `ok ... already_empty=true`. `mav ui hideKeyboard` dismisses the keyboard via
-   baguette on simulator and is a successful no-op on macOS. Both
-   return structured errors on a physical device (`erase_unsupported_on_device`,
-   `hide_keyboard_unsupported_on_device`). Use `scrollUntil` before tapping
+   baguette on simulator and is a successful no-op on macOS. On a physical
+   device it fails with `hide_keyboard_unsupported_on_device`; tap outside the
+   field instead. Use `scrollUntil` before tapping
    targets that are present in the tree but may be off-screen. Use coordinates
    only when the tree is insufficient and the screenshot makes the target
    unambiguous. Use text as the last option because labels change with
    localization and copy edits. Use `mav ui wait --id`, `--text`, or `--value`
    for readiness checks.
 
-   Coordinates are always in the space `mav ui tree` reports. On a rotated
-   simulator every coordinate gesture — `tap`, `doubleTap`, `swipe`,
-   `longPress`, `pinch`, `twoFingerPan`, `drag`, `dragPath` — rotates them
-   into the touch surface's own space for you (90/270 only; an upside-down
-   tree cannot be told apart from an app that never flipped, so a 180 window
-   angle is ignored outright and the gesture goes out exactly as a portrait
-   one — no `rotation_unavailable`, nothing for you to compensate). Do **not** pre-rotate
-   them yourself, that compensates twice. The result line carries
-   `rotation=` plus the dispatched `hid_x`/`hid_y`, or `hid_start`/`hid_end`
-   for a swipe's two endpoints.
+   Coordinates are always in the space `mav ui tree` reports, on a rotated
+   simulator too. Do **not** pre-rotate them yourself. AXe takes them as they
+   are. For a gesture that goes out through another driver (`dragPath`, a
+   rerouted swipe), MAV rotates them into the touch surface's own space (90/270
+   only; an upside-down tree cannot be told apart from an app that never
+   flipped, so a 180 window angle is ignored outright and the gesture goes out
+   exactly as a portrait one — no `rotation_unavailable`, nothing for you to
+   compensate). Only those
+   result lines carry `rotation=` plus the dispatched `hid_x`/`hid_y`, or
+   `hid_start`/`hid_end` for a swipe's two endpoints.
 
    Pass all four swipe coordinate flags or none: a partial set fails
-   `swipe_coordinates_incomplete`. `ui swipe --direction` has no
-   caller-supplied points, so its endpoints are re-derived as fractions of the
-   rotated screen and reported with `direction_endpoints=derived` — "up" is up
+   `swipe_coordinates_incomplete`. A direction swipe has no
+   caller-supplied points, so when it is rerouted its endpoints are re-derived
+   as fractions of the rotated screen and reported with `direction_endpoints=derived` — "up" is up
    on the screen you are looking at. If no screen size can be resolved the
    fixed portrait defaults go out as written and `rotation_unavailable=` says
    the axis is uncompensated.
@@ -360,17 +355,14 @@ entirely.
 
    ```
    mav ui orientation landscape-right
-   mav ui tap --x 624 --y 330
-     ok ... rotation=90 hid_x=72 hid_y=624 rotation_source=mav
+   mav ui tap --x 624 --y 330      # as read from `mav ui tree`
    ```
 
    `rotation_unavailable=` means MAV saw a rotation it could not apply and
    dispatched raw; `unknown_landscape` specifically means run
    `mav ui orientation` and try again. `portrait-upside-down` is applied but
-   never compensated. `rotation_rerouted=axe` means the gesture avoided AXe,
-   which refuses coordinate gestures on a rotated simulator it cannot read the
-   orientation of. `ui rotate` cannot dispatch at all: no driver provides that
-   capability.
+   never compensated. `rotation_rerouted=axe` means a swipe avoided AXe
+   because the simulator is rotated.
 8. `mav ui tree` may report a natural screen id when the AX root already has a
    `View`-suffix identifier, such as `SettingsView` → `settings-view`. This is
    a labelling/observability signal only. Selectors for tapping still work
@@ -666,8 +658,8 @@ it exists.
   - `./references/quality-checks.md` before delivery.
   - `./templates/evidence-report.html` as a starting shape, not as a fixed
     renderer.
-- Think briefly before writing. Decide the audience, claim under test, evidence
-  shape, and aesthetic. Evidence reports are usually timeline + dashboard +
+- Before writing, decide the audience, claim under test, evidence shape, and
+  aesthetic. Evidence reports are usually timeline + dashboard +
   media review: CSS timeline for named captures, dashboard metrics for manifest
   health, and full-width video/image sections for the primary proof.
 - Use the CLI manifest as the source of truth. Do not hand-wave around manifest
@@ -1044,28 +1036,19 @@ than tapping where the row used to be.
 one finger down, on a point or on whatever the selector names. It is
 not multitouch, so it works on a physical device as well as on a simulator: AXe 2 handles both targets.
 
-Multitouch gestures use AXe 2 on simulators and physical devices. Richer
-compound gestures can use an explicitly selected Baguette driver on simulator:
+Multitouch gestures use AXe 2 on simulators and physical devices:
 
 ```bash
 mav ui pinch --x 200 --y 450 --scale 0.5 --duration 800ms
-mav ui pinch --x 200 --y 450 --scale 0.5 --pan-x 80 --pan-y -40 --duration 800ms --hold 2s
-mav ui rotate --x 200 --y 450 --degrees 30 --hold 1s
-mav ui twoFingerPan --x 200 --y 450 --pan-x 80 --pan-y -40 --hold 1s
+mav ui rotate --x 200 --y 450 --degrees 30
+mav ui twoFingerPan --x 200 --y 450 --pan-x 80 --pan-y -40
 ```
 
-`--hold DURATION` keeps both fingers down at the final positions before
-releasing. This also applies to simultaneous pinch+pan via `mav ui pinch
---pan-x/--pan-y`. MAV waits for `duration + hold` before returning or advancing
-to the next flow step, so a following `mav capture --name ...` or evidence step
-does not race ahead of the gesture.
-
-In YAML flows, gesture steps accept the same `hold` key:
-
-```yaml
-- pinch: { x: 200, y: 450, scale: 0.5, panX: 80, panY: -40, duration: 800ms, hold: 2s }
-- capture: { name: zoom-held }
-```
+Do not rely on `--hold`, or on `--pan-x`/`--pan-y` with `pinch` (`hold`, `panX`
+and `panY` in a flow). `pinch` and `twoFingerPan` accept them and answer `ok`,
+even with `hold=` or `pan_x=` on the line, but the fingers neither stay down nor
+drift; `rotate --hold` fails. To prove what the screen shows during a gesture,
+record it with `video.start` / `video.stop` instead of capturing after it.
 
 ## Xcode 27: Device Hub and iPhone Duo
 
@@ -1123,9 +1106,8 @@ mav sim language get
 **`sim language` is not optional on iPad.** An iPad status bar shows the DATE,
 and SpringBoard draws it in the SIMULATOR's language — `open: { language: en }`
 is a launch argument and reaches the app process only. An English iPad capture
-on a Spanish simulator reads `Viernes 18 de septiembre`, which is how Boxy
-published English screenshots with a Spanish date for several versions. iPhone
-captures never showed it: no date in that status bar.
+on a Spanish simulator reads `Viernes 18 de septiembre`. iPhone captures do not
+show it: no date in that status bar.
 
 A bare subtag (`--language fr`) is refused, because simctl takes it and iOS
 falls back to English without saying so; `--language de --locale de_DE` is
@@ -1209,7 +1191,10 @@ launch:
     launch: xcrun simctl launch "$MAV_UDID" "$MAV_BUNDLE_ID"
 ```
 
-Physical device launch recipes should use idb:
+A physical device needs a device-signed build, but the same `install` and
+`launch` lines: MAV runs them through CoreDevice when the target is a device.
+Recipes written with `idb install` and `idb launch` go the same way, and idb
+does not have to be installed.
 
 ```yaml
 launch:
@@ -1217,8 +1202,8 @@ launch:
   commands:
     build: ./scripts/mav-build-device.sh
     app_path: ./scripts/mav-app-path-device.sh
-    install: idb install --udid "$MAV_UDID" "$MAV_APP_PATH"
-    launch: idb launch --udid "$MAV_UDID" -f "$MAV_BUNDLE_ID"
+    install: xcrun simctl install "$MAV_UDID" "$MAV_APP_PATH"
+    launch: xcrun simctl launch "$MAV_UDID" "$MAV_BUNDLE_ID"
 ```
 
 Each command runs from `MAV_ROOT` with `MAV_RUN_DIR`, `MAV_TARGET_KIND`,
@@ -1237,15 +1222,16 @@ Put `NAME=value` in front of the `launch` command and it reaches **the app**:
     launch: BOXY_FORCE_PAID=1 xcrun simctl launch "$MAV_UDID" "$MAV_BUNDLE_ID"
 ```
 
-MAV translates it per target (`SIMCTL_CHILD_*` on a simulator, `IDB_*` on a
-device, the process environment on macOS), so relaunching by hand with
-`SIMCTL_CHILD_*` is no longer needed for a flag the app reads at start. Values
+MAV translates it per target (`SIMCTL_CHILD_*` on a simulator, CoreDevice's
+environment on a device, the process environment on macOS), so a flag the app
+reads at start needs no relaunch by hand. Values
 can use the `MAV_*` variables (`OUT=$MAV_RUN_DIR/out`). The commands trail
 records the names, never the values: `launch.launch driver=simctl
 env=BOXY_FORCE_PAID`. Read that line to confirm the variable was passed — if it
-has no `env=`, MAV did not pass one. On a physical device the names idb uses
-itself (`UDID`, `COMPANION`, `COMPANION_TLS`) are refused with an error; the
-match is exact, so a lowercase `udid` — which idb never reads — is allowed.
+has no `env=`, MAV did not pass one. When MAV has to launch through idb on
+a physical device (CoreDevice unavailable), the names idb uses itself (`UDID`,
+`COMPANION`, `COMPANION_TLS`) are refused with an error; the match is exact, so a
+lowercase `udid` — which idb never reads — is allowed.
 A prefix on `install` runs verbatim in the shell instead: those variables are
 for the install tool, not for the app (its values are redacted in the trail).
 
@@ -1311,11 +1297,11 @@ provides separate media stdout and diagnostic stderr.
 
 These are read *from* your environment. The launch recipe's own variables
 (`MAV_ROOT`, `MAV_UDID`, `MAV_APP_PATH`, ...) are the other direction --
-MAV sets those for the commands it runs; see "Custom launch recipes" above.
+MAV sets those for the commands it runs; see "Launch Recipes" above.
 
 | Variable | Status | What it does |
 | --- | --- | --- |
-| `MAV_TARGET_KIND` / `MAV_TARGET_UDID` | supported | Pin the target, beating both a config pin and `target_command`. Either works on its own: `MAV_TARGET_UDID=<udid> mav ui tree` pins the simulator with no kind beside it, and the `ok` line reads `target_source=env`. (Through v0.19.2 the whole overlay hung off `MAV_TARGET_KIND`, so a UDID on its own was ignored in silence.) `mav run --target ...` sets them on each matrix child. |
+| `MAV_TARGET_KIND` / `MAV_TARGET_UDID` | supported | Pin the target, beating both a config pin and `target_command`. Either works on its own: `MAV_TARGET_UDID=<udid> mav ui tree` pins the simulator with no kind beside it, and the `ok` line reads `target_source=env`. `mav run --target ...` sets them on each matrix child. |
 | `MAV_TARGET_NAME` / `MAV_TARGET_RUNTIME` | supported, partial | Narrow the reported target, but do not select one: nothing in mav resolves a name or a runtime to a UDID. On their own the target still comes from a pin, `target_command`, or the booted simulator. |
 | `MAV_PROFILE` | supported | Selects a platform profile, below `--profile` and above `default_profile`. |
 | `MAV_DEVICE` / `MAV_IOS` | supported | The simulator model and iOS version handed to `target_command`, so it can read `"$MAV_DEVICE"` / `"$MAV_IOS"`. `mav open --device --ios` sets them and records them on the run; set them yourself to choose for a single command. |
@@ -1420,7 +1406,7 @@ hand:
 
 | `target_source` | Means |
 | --- | --- |
-| `env` | `MAV_TARGET_UDID` -- a `mav run --matrix` child, or a `simpool with`/`acquire` wrapper |
+| `env` | `MAV_TARGET_UDID` -- a `mav run --target ... --target ...` child, or a `simpool with`/`acquire` wrapper |
 | `config` | `simulator_udid` / `device_udid` in `.mav/config.yaml` |
 | `target_command` | the UDID a pool manager printed |
 | `booted` | **MAV chose this one itself**: nothing named a target and exactly one simulator was booted |
@@ -1436,15 +1422,13 @@ instead of choosing:
 fail code=ambiguous_booted_simulator booted="AAAA-1111 (iPhone 17 Pro), BBBB-2222 (iPhone Duo)" booted_count=2 fallback=none remediation="Pick one: `mav sim select <udid>`, or set target_command in .mav/config.yaml (a pool manager such as `simpool lease`), or export MAV_TARGET_KIND=simulator with MAV_TARGET_UDID"
 ```
 
-It used to pick one at random and report `ok`, which on a shared machine
-means measuring somebody else's device. `mav doctor` reports the ambiguity
-in `target_command_warn` rather than failing.
+On a shared machine, picking one could mean measuring somebody else's device.
+`mav doctor` reports the ambiguity in `target_command_warn` rather than failing.
 
 ## An unrecognised key in `.mav/config.yaml` fails the load
 
-`config_unknown_key key=<key> ... known=<every valid key>`. A misspelt key
-used to be dropped in silence, so a config that looked applied did nothing.
-The legacy `tools:` section is the one key this removes from older configs:
+`config_unknown_key key=<key> ... known=<every valid key>`. The
+legacy `tools:` section is the one key this removes from older configs:
 tool detection is a run-time probe, so delete that section.
 
 Each reason reports its own code — `config_unknown_key`,
@@ -1523,7 +1507,7 @@ unrelated waiting or setup.
 
 Use `--raw` only when the underlying tool output is needed, and `--verbose`
 only for debugging MAV itself.
-# MAV v0.6 additions
+## Fast paths, typed selectors and optional tools
 
 - Prefer an action fast path when the next observation is known:
   `mav ui tap --id save --wait-id detailView --wait-timeout 5s --observe delta`.

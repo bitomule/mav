@@ -27,8 +27,8 @@ Typography carries hierarchy. Use a distinct pairing when possible:
 - Bricolage Grotesque + Fragment Mono
 - Plus Jakarta Sans + Azeret Mono
 
-If external fonts are inappropriate for a local evidence artifact, use strong
-system fallbacks but still define a deliberate type scale. Avoid `Inter`,
+Name them only as installed fonts, never loaded from the network, with strong
+system fallbacks and a deliberate type scale. Avoid `Inter`,
 `Roboto`, `Arial`, `Helvetica`, or plain `system-ui` as the only visible design
 choice.
 
@@ -58,6 +58,5 @@ controls are useful; custom JS is rarely necessary for MAV reports.
 ## Self-Containment
 
 The final report must be one HTML file plus local media references from the MAV
-run directory. Do not require a build step. Do not depend on remote app assets.
-Remote font CDNs are optional only when acceptable for the environment; the page
-must degrade cleanly without them.
+run directory. Do not require a build step. Do not depend on remote app assets,
+CSS, JS or fonts.
