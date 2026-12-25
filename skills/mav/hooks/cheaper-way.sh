@@ -111,7 +111,7 @@ rule_mav_tree_without_find() {
 		return 1
 	fi
 
-	NUDGE="\`mav ui find \"<what you want to tap>\"\` resolves one element from a description in your own words, so you do not filter a whole screen by hand. \`mav ui tree\` no longer caps its output, so a dense screen is now a long one. find replaces \`mav ui tree | grep\`, not your judgement: it never returns an element it is unsure of, and resolved_by=none means fall back to the tree you were going to read anyway."
+	NUDGE="\`mav ui find \"<what you want to tap>\"\` resolves one element from a description in your own words, so you do not filter a whole screen by hand. \`mav ui tree\` prints every element, so a dense screen is a long one. find replaces \`mav ui tree | grep\`, not your judgement: it never returns an element it is unsure of, and resolved_by=none means fall back to the tree you were going to read anyway."
 	return 0
 }
 
