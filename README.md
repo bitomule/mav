@@ -774,8 +774,9 @@ on a real device.
 
 `mav ui longPress --x X --y Y [--duration 800ms]` uses AXe 2 on either iOS
 target. Pinch, rotation and two-finger pan also use AXe 2. W3C actions remain
-an optional Baguette capability. AXe cannot express a drifting pinch; an
-explicit alternative driver can provide that operation.
+an optional Baguette capability. `pinch` takes `--pan-x`/`--pan-y` to drift while
+it scales, and `--distance`/`--angle` to place the fingers. `--hold` and
+`pinch --rotate` fail with `gesture_option_unsupported`.
 
 Observation priority:
 
@@ -1895,7 +1896,7 @@ hand, which is the step everybody skips. Every success line now also carries
 
 | `target_source` | Means |
 |---|---|
-| `env` | `MAV_TARGET_UDID` -- a `mav run --matrix` child, or a `simpool with`/`acquire` wrapper |
+| `env` | `MAV_TARGET_UDID` -- a `mav run --target ...` child, or a `simpool with`/`acquire` wrapper |
 | `config` | `simulator_udid` / `device_udid` in `.mav/config.yaml` |
 | `target_command` | the UDID a pool manager printed |
 | `booted` | **mav chose this one itself**: nothing named a target and exactly one simulator was booted |
@@ -2110,8 +2111,8 @@ shell would, and they reach **the app**:
     launch: BOXY_FORCE_PAID=1 xcrun simctl launch "$MAV_UDID" "$MAV_BUNDLE_ID"
 ```
 
-MAV translates them per target — `SIMCTL_CHILD_*` on a simulator, `IDB_*` on a
-physical device, the process environment on macOS — which is the translation you
+MAV translates them per target — `SIMCTL_CHILD_*` on a simulator,
+`devicectl --environment-variables` on a physical device, the process environment on macOS — which is the translation you
 would otherwise do by hand. Values may refer to the `MAV_*` variables above
 (`OUT=$MAV_RUN_DIR/out`). The run's commands trail records the names that were
 passed (`launch.launch driver=simctl env=BOXY_FORCE_PAID`) and never the values,
@@ -2123,9 +2124,7 @@ using command substitution (`$(...)`, backticks) is refused rather than shipped
 as its own text, since the driver path has no shell to run it in. A launch line
 that parses as nothing but assignments — one missing quote does it — fails with
 `launch_command_only_env` instead of launching the bundle as if the command had
-run. On a physical device a name idb reads for itself (`UDID`, `COMPANION`,
-`COMPANION_TLS`) is refused instead of retargeting idb; the comparison is exact,
-so a lowercase `udid`, which idb never reads, goes through.
+run.
 
 The translation only happens when the launch line is recognized as one MAV can
 route to a driver: the canonical `xcrun simctl launch "$MAV_UDID"

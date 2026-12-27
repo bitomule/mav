@@ -107,7 +107,8 @@ type PinchSpec struct {
 	Radius     int
 	X, Y       int
 	Scale      float64
-	PanX, PanY int // optional drift during the pinch
+	PanX, PanY int     // optional drift during the pinch
+	Angle      float64 // direction of the finger axis, degrees clockwise from +X
 	DurationMs int
 }
 
@@ -121,8 +122,10 @@ type RotateSpec struct {
 
 // TwoFingerPanSpec moves both fingers in parallel from (X, Y) by (PanX, PanY).
 type TwoFingerPanSpec struct {
+	Radius     int
 	X, Y       int
 	PanX, PanY int
+	Angle      float64
 	DurationMs int
 	HoldMs     int // optional hold at the end before lift
 }

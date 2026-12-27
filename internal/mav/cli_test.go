@@ -668,7 +668,7 @@ func TestUIHelpShowsSpecificPinchFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := out.String()
-	for _, want := range []string{"mav ui pinch", "--scale", "--pan-x", "--duration", "--hold"} {
+	for _, want := range []string{"mav ui pinch", "--scale", "--pan-x", "--duration"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in %q", want, got)
 		}

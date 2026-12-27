@@ -503,7 +503,7 @@ func (c CLI) renewBoundTargetCommand(cfg Config, run RunState, binding runSimula
 
 // deviceTargetSource distinguishes a physical device pinned in the config
 // from one MAV_TARGET_UDID named, which is the same distinction the
-// simulator path draws and for the same reason: `mav run --matrix` sets
+// simulator path draws and for the same reason: `mav run --target` sets
 // those variables on its children, and a reader of the child's output
 // otherwise cannot tell a matrix leg from a repo-wide pin.
 func deviceTargetSource() string {

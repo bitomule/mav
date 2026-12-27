@@ -94,9 +94,10 @@ The `GestureSpec` fields also expose secondary points and endpoints, radius,
 scale, degrees, distance, hold/interval, edge inset, sampling delta, pre/post
 delays, until/inside selectors, maximum scrolls and explicit screen dimensions.
 `SwipeSpec` exposes sampling delta, delays and until selectors; `DragSpec`
-exposes the move count and delays. AXe cannot express a drifting pinch or a
-terminal hold on two-finger pan; those requests are refused rather than silently
-changing the gesture. Select an alternative supporting driver explicitly.
+exposes the move count and delays. A drifting or angled pinch is sent as a
+`two-finger-swipe` with each finger's own endpoint. No driver can hold at the end
+of a two-finger gesture or turn a pinch; those requests are refused rather than
+silently changing the gesture.
 
 `ui type --stdin`, `ui type --file PATH` and `clipboard copy --stdin|--file PATH`
 read literal content without interpreting it as flags. Choose one text source.

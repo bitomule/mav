@@ -358,6 +358,9 @@ func (d *Driver) Pinch(ctx context.Context, target drivers.Target, spec drivers.
 	if spec.Scale <= 0 {
 		return fmt.Errorf("baguette: pinch Scale must be > 0, got %v", spec.Scale)
 	}
+	if spec.PanX != 0 || spec.PanY != 0 || spec.Radius != 0 || spec.Angle != 0 {
+		return fmt.Errorf("baguette: pinch takes only a centre, a scale and a duration")
+	}
 	const baselineSpread = 120.0
 	startSpread := baselineSpread
 	endSpread := baselineSpread * spec.Scale
@@ -372,7 +375,14 @@ func (d *Driver) Pinch(ctx context.Context, target drivers.Target, spec drivers.
 		"--width", strconv.Itoa(w),
 		"--height", strconv.Itoa(h),
 	}
-	return d.runOK(ctx, "pinch", args)
+	return d.runOK(ctx, "pinch", appendDuration(args, spec.DurationMs))
+}
+
+func appendDuration(args []string, ms int) []string {
+	if ms <= 0 {
+		return args
+	}
+	return append(args, "--duration", strconv.FormatFloat(float64(ms)/1000, 'f', -1, 64))
 }
 
 // Rotate is not directly modelled by baguette's CLI surface. Mark as
@@ -387,6 +397,9 @@ func (d *Driver) Rotate(_ context.Context, _ drivers.Target, _ drivers.RotateSpe
 // two fingers start at fixed offsets either side of (X, Y) and move together
 // by (PanX, PanY).
 func (d *Driver) TwoFingerPan(ctx context.Context, target drivers.Target, spec drivers.TwoFingerPanSpec) error {
+	if spec.HoldMs != 0 || spec.Radius != 0 || spec.Angle != 0 {
+		return fmt.Errorf("baguette: pan takes only a centre, a displacement and a duration")
+	}
 	const fingerOffset = 60 // logical points either side of the centre
 	x1 := spec.X - fingerOffset
 	y1 := spec.Y
@@ -405,7 +418,7 @@ func (d *Driver) TwoFingerPan(ctx context.Context, target drivers.Target, spec d
 		"--width", strconv.Itoa(w),
 		"--height", strconv.Itoa(h),
 	}
-	return d.runOK(ctx, "pan", args)
+	return d.runOK(ctx, "pan", appendDuration(args, spec.DurationMs))
 }
 
 // W3CActions is not implemented for baguette; the equivalent is its `input`

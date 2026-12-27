@@ -14,12 +14,7 @@ import (
 // uiFind is `mav ui find "<what you want to tap>"`.
 //
 // It reads the screen the way `mav ui tree` does and then answers one question:
-// which element is the one described? The reason it exists is not token thrift —
-// measured, deciding from mav trees is about 0.7% of a session's spend. It is
-// that `mav ui tree` prints at most 80 nodes and the line meant to announce the
-// cut cannot fire, because the list is capped before it is handed to the printer.
-// On a 202-node screen that hides more than half of it in silence, which leaves
-// elements no command can show you. find reads the uncapped extraction.
+// which element is the one described?
 //
 // The exit code carries no answers. 0 whenever find could answer at all,
 // resolved_by=none included; non-zero only when it could not run.
@@ -54,8 +49,6 @@ func (c CLI) uiFind(ctx context.Context, opts GlobalOptions, cfg Config, args []
 		}).Write(c.Stdout)
 	}
 
-	// Raw, not Compact: the 80-element cap is the hole this command exists to
-	// fill, so find must not read through it.
 	elements := ExtractElements(described.Result.Stdout)
 	result := c.resolveFind(ctx, elements, goal)
 	// Reading the screen is part of what the answer cost, and on a real

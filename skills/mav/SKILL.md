@@ -1044,10 +1044,12 @@ mav ui rotate --x 200 --y 450 --degrees 30
 mav ui twoFingerPan --x 200 --y 450 --pan-x 80 --pan-y -40
 ```
 
-Do not rely on `--hold`, or on `--pan-x`/`--pan-y` with `pinch` (`hold`, `panX`
-and `panY` in a flow). `pinch` and `twoFingerPan` accept them and answer `ok`,
-even with `hold=` or `pan_x=` on the line, but the fingers neither stay down nor
-drift; `rotate --hold` fails. To prove what the screen shows during a gesture,
+`pinch` can drift while it scales (`--pan-x`/`--pan-y`, `panX`/`panY` in a
+flow). `--distance` sets how far apart the fingers start, and `--angle` the
+direction of the line between them on `pinch` and `twoFingerPan`. No driver can
+hold the fingers down or turn a pinch: `--hold` and `pinch --rotate` fail with
+`gesture_option_unsupported`. `--prefer-driver baguette` takes only the centre,
+scale or pan, and duration. To prove what the screen shows during a gesture,
 record it with `video.start` / `video.stop` instead of capturing after it.
 
 ## Xcode 27: Device Hub and iPhone Duo

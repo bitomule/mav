@@ -273,8 +273,17 @@ func (d *Driver) Gesture(ctx context.Context, t drivers.Target, s drivers.Gestur
 }
 func ptrInt(n int) *int { return &n }
 func (d *Driver) Pinch(ctx context.Context, t drivers.Target, s drivers.PinchSpec) error {
-	if s.PanX != 0 || s.PanY != 0 {
-		return unsupported("AXe pinch cannot drift; use a driver supporting pinch pan")
+	if s.PanX != 0 || s.PanY != 0 || s.Angle != 0 {
+		if s.Scale <= 0 {
+			return invalid("pinch requires a positive scale")
+		}
+		radius := 60
+		if s.Radius > 0 {
+			radius = s.Radius
+		}
+		start := fingersAt(s.X, s.Y, float64(radius), s.Angle)
+		end := fingersAt(s.X+s.PanX, s.Y+s.PanY, float64(radius)*s.Scale, s.Angle)
+		return d.twoFingerSwipe(ctx, t, start, end, s.DurationMs)
 	}
 	spec := drivers.GestureSpec{Name: "pinch", X: ptrInt(s.X), Y: ptrInt(s.Y), Scale: &s.Scale, DurationMs: s.DurationMs}
 	if s.Radius > 0 {
@@ -296,7 +305,25 @@ func (d *Driver) TwoFingerPan(ctx context.Context, t drivers.Target, s drivers.T
 	if s.HoldMs != 0 {
 		return unsupported("AXe two-finger swipe cannot hold at its endpoint")
 	}
-	_, err := d.Gesture(ctx, t, drivers.GestureSpec{Name: "two-finger-swipe", X: ptrInt(s.X - 20), Y: ptrInt(s.Y), X2: ptrInt(s.X + 20), Y2: ptrInt(s.Y), EndX: ptrInt(s.X - 20 + s.PanX), EndY: ptrInt(s.Y + s.PanY), EndX2: ptrInt(s.X + 20 + s.PanX), EndY2: ptrInt(s.Y + s.PanY), DurationMs: s.DurationMs})
+	radius := 20
+	if s.Radius > 0 {
+		radius = s.Radius
+	}
+	start := fingersAt(s.X, s.Y, float64(radius), s.Angle)
+	end := fingersAt(s.X+s.PanX, s.Y+s.PanY, float64(radius), s.Angle)
+	return d.twoFingerSwipe(ctx, t, start, end, s.DurationMs)
+}
+
+type fingers struct{ x1, y1, x2, y2 int }
+
+func fingersAt(x, y int, radius, angle float64) fingers {
+	sin, cos := math.Sincos(angle * math.Pi / 180)
+	dx, dy := int(math.Round(radius*cos)), int(math.Round(radius*sin))
+	return fingers{x - dx, y - dy, x + dx, y + dy}
+}
+
+func (d *Driver) twoFingerSwipe(ctx context.Context, t drivers.Target, start, end fingers, durationMs int) error {
+	_, err := d.Gesture(ctx, t, drivers.GestureSpec{Name: "two-finger-swipe", X: &start.x1, Y: &start.y1, X2: &start.x2, Y2: &start.y2, EndX: &end.x1, EndY: &end.y1, EndX2: &end.x2, EndY2: &end.y2, DurationMs: durationMs})
 	return err
 }
 func (d *Driver) DoubleTap(ctx context.Context, t drivers.Target, s drivers.TapSpec) error {
