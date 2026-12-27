@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+**Two-finger gestures do what their `ok` line says.** `pinch` now drifts with
+`--pan-x`/`--pan-y`, and `--distance`/`--angle` place the fingers; before, they
+were dropped and the answer was still `ok`. `--hold` and `pinch --rotate` fail
+with `gesture_option_unsupported`, as do options Baguette cannot take under
+`--prefer-driver baguette`. Baguette now receives `--duration`.
+
 **The skill keeps a cleanup ledger.** What a verification starts or changes (a
 proxy, a flag, a hook, a permission) is written down when it starts and undone at
 the end, newest first, also when the run fails. A check on a surface that cannot

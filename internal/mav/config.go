@@ -100,7 +100,7 @@ type Config struct {
 // carries exactly one of these.
 const (
 	// targetSourceEnv: MAV_TARGET_KIND/MAV_TARGET_UDID in the environment,
-	// which is what `mav run --matrix` sets on its children and what
+	// which is what `mav run --target` sets on its children and what
 	// `simpool with`/`acquire` export around a whole command.
 	targetSourceEnv = "env"
 	// targetSourceConfig: device_udid/simulator_udid pinned in
@@ -369,7 +369,7 @@ func loadConfig(root, profileOverride string, skipProfile bool) (Config, error) 
 		cfg.TargetKind = "simulator"
 	}
 	// The profile applies BEFORE the MAV_TARGET_* variables: those are set
-	// by `mav run --matrix` in its children to pin a specific device, and
+	// by `mav run --target` in its children to pin a specific device, and
 	// pinning a device is a more specific decision than choosing a
 	// platform.
 	if !skipProfile {

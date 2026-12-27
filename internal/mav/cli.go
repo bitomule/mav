@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -579,9 +580,9 @@ Selects a physical iOS device and switches target_kind to device.
   mav ui hideKeyboard
   mav ui swipe [--direction up|down|left|right]
   mav ui longPress (--x X --y Y | --id ID | --find "...") [--duration 800ms]
-  mav ui pinch --x X --y Y --scale SCALE [--pan-x DX] [--pan-y DY] [--distance D] [--angle DEG] [--rotate DEG] [--duration 800ms] [--hold DURATION]
-  mav ui rotate --x X --y Y --degrees DEG [--distance D] [--duration 800ms] [--hold DURATION]
-  mav ui twoFingerPan --x X --y Y --pan-x DX --pan-y DY [--distance D] [--angle DEG] [--duration 800ms] [--hold DURATION]
+  mav ui pinch --x X --y Y --scale SCALE [--pan-x DX] [--pan-y DY] [--distance D] [--angle DEG] [--duration 800ms]
+  mav ui rotate --x X --y Y --degrees DEG [--distance D] [--duration 800ms]
+  mav ui twoFingerPan --x X --y Y --pan-x DX --pan-y DY [--distance D] [--angle DEG] [--duration 800ms]
   mav ui actions --file actions.json
   mav ui wait --id ID [--timeout 5s]
   mav ui wait --text TEXT [--timeout 5s]
@@ -595,7 +596,7 @@ Selects a physical iOS device and switches target_kind to device.
 	case "capture":
 		return "Usage: mav capture [--name NAME] [--run RUN_ID]\n"
 	case "ui tree":
-		return "Usage: mav ui tree [--prefer-driver auto|axe] [--include-system] [--agent] [--with-frame] [--point X,Y]\n\nPrints compact screen metadata followed by bounded node lines with id, label, role, value, enabled, subrole, title, pid, focused, and frame when available. --include-system asks the system/SpringBoard tree via baguette when a system service, permission prompt, or cross-app view is in front. Simulator only. Without it the tree stays app-only, but you rarely need it to act: on a simulator, ui tap --text/--id, ui wait and the flow tap, wait, when: visible and whileNotVisible fall back to the system tree when the app has no match (alerts such as a sign-in prompt, the keyboard tip), and say source=system when they used it.\n\n--agent emits a ranked 40-element view that puts focused + actionable elements first and drops frame to save tokens. Combine with --with-frame to keep coordinates.\n\n--point X,Y prints only the element under that point. It reaches into web pages and sign-in sheets, which the full tree shows only as a host view; mav ui web lists their controls.\n"
+		return "Usage: mav ui tree [--prefer-driver auto|axe] [--include-system] [--agent] [--with-frame] [--point X,Y]\n\nPrints compact screen metadata followed by one line per node with id, label, role, value, enabled, subrole, title, pid, focused, and frame when available. --include-system asks the system/SpringBoard tree via baguette when a system service, permission prompt, or cross-app view is in front. Simulator only. Without it the tree stays app-only, but you rarely need it to act: on a simulator, ui tap --text/--id, ui wait and the flow tap, wait, when: visible and whileNotVisible fall back to the system tree when the app has no match (alerts such as a sign-in prompt, the keyboard tip), and say source=system when they used it.\n\n--agent emits a ranked 40-element view that puts focused + actionable elements first and drops frame to save tokens. Combine with --with-frame to keep coordinates.\n\n--point X,Y prints only the element under that point. It reaches into web pages and sign-in sheets, which the full tree shows only as a host view; mav ui web lists their controls.\n"
 	case "ui web":
 		return webHelp
 	case "ui find":
@@ -603,7 +604,7 @@ Selects a physical iOS device and switches target_kind to device.
 
 Resolves one element on the current screen from a description in your own words. Replaces ` + "`mav ui tree | grep`" + `, not your judgement.
 
-It reads the tree WITHOUT the 80-node cap ` + "`mav ui tree`" + ` prints under, so it can see elements that command does not show.
+It reads the same elements ` + "`mav ui tree`" + ` prints, without ` + "`--agent`" + `'s 40-element ranking.
 
 Prints an ok line then a single JSON document. resolved_by is the first field and says what to do next:
   literal  the goal is that element's own text. No model, no key, no network needed.
@@ -642,11 +643,11 @@ On a simulator, --text and --id fall back to system UI (alerts and prompts drawn
 	case "ui swipe":
 		return "Usage: mav ui swipe [--direction up|down|left|right] [--start-x X --start-y Y --end-x X --end-y Y]\n"
 	case "ui pinch":
-		return "Usage: mav ui pinch --x X --y Y --scale SCALE [--pan-x DX] [--pan-y DY] [--distance D] [--angle DEG] [--rotate DEG] [--duration 800ms] [--hold DURATION]\n"
+		return "Usage: mav ui pinch --x X --y Y --scale SCALE [--pan-x DX] [--pan-y DY] [--distance D] [--angle DEG] [--duration 800ms]\n"
 	case "ui rotate":
-		return "Usage: mav ui rotate --x X --y Y --degrees DEG [--distance D] [--duration 800ms] [--hold DURATION]\n"
+		return "Usage: mav ui rotate --x X --y Y --degrees DEG [--distance D] [--duration 800ms]\n"
 	case "ui twoFingerPan":
-		return "Usage: mav ui twoFingerPan --x X --y Y --pan-x DX --pan-y DY [--distance D] [--angle DEG] [--duration 800ms] [--hold DURATION]\n"
+		return "Usage: mav ui twoFingerPan --x X --y Y --pan-x DX --pan-y DY [--distance D] [--angle DEG] [--duration 800ms]\n"
 	case "ui longPress":
 		return "Usage: " + longPressUsage + "\n"
 	case "ui actions":
@@ -5160,6 +5161,11 @@ func (c CLI) uiLongPress(ctx context.Context, opts GlobalOptions, cfg Config, ar
 }
 
 func (c CLI) uiPinch(ctx context.Context, opts GlobalOptions, cfg Config, args []string) error {
+	for _, option := range []string{"--hold", "--rotate"} {
+		if flagPresent(args, option) {
+			return c.gestureOptionUnsupported("pinch", option, "no driver can do it; drop the option")
+		}
+	}
 	if handled, err := c.tryNativeUI(ctx, opts, cfg, "pinch", args); handled {
 		return err
 	}
@@ -5186,14 +5192,6 @@ func (c CLI) uiPinch(ctx context.Context, opts GlobalOptions, cfg Config, args [
 	if scale <= 0 {
 		return Fail("gesture_invalid", map[string]string{"error": "scale_must_be_positive"}).Write(c.Stdout)
 	}
-	panX, err := parseOptionalFloat(params.PanX, 0, "panX")
-	if err != nil {
-		return Fail("gesture_invalid", map[string]string{"error": err.Error()}).Write(c.Stdout)
-	}
-	panY, err := parseOptionalFloat(params.PanY, 0, "panY")
-	if err != nil {
-		return Fail("gesture_invalid", map[string]string{"error": err.Error()}).Write(c.Stdout)
-	}
 	duration := parseFlowDuration(params.Duration, 800*time.Millisecond)
 	if duration <= 0 {
 		return Fail("gesture_invalid", map[string]string{"error": "duration_invalid"}).Write(c.Stdout)
@@ -5204,8 +5202,10 @@ func (c CLI) uiPinch(ctx context.Context, opts GlobalOptions, cfg Config, args [
 	// differently: the anchor through hidPoint, the pan through hidVector,
 	// which applies the axis swap without the screen-width translation.
 	hid := c.hidPoint(ctx, cfg, int(x), int(y))
-	hidPanX, hidPanY := hidVector(int(panX), int(panY), hid.Rotation)
-	spec := drivers.PinchSpec{X: hid.X, Y: hid.Y, Scale: scale, PanX: hidPanX, PanY: hidPanY, DurationMs: durationMs}
+	spec := drivers.PinchSpec{X: hid.X, Y: hid.Y, Scale: scale, DurationMs: durationMs}
+	if option := unknownOption(args, "--x", "--y", "--scale", "--duration"); option != "" {
+		return c.gestureOptionUnsupported("pinch", option, "drop it, or drop --prefer-driver so AXe runs the gesture")
+	}
 	if err := baguettePinch(ctx, c.routerWithout("axe"), target, spec); err != nil {
 		return c.writeGestureError(err)
 	}
@@ -5217,15 +5217,14 @@ func (c CLI) uiPinch(ctx context.Context, opts GlobalOptions, cfg Config, args [
 		"driver":   "baguette",
 	}
 	addRotationFields(fields, hid)
-	if panX != 0 || panY != 0 {
-		fields["pan_x"] = formatNumber(panX)
-		fields["pan_y"] = formatNumber(panY)
-	}
 	c.appendCurrentCommand("mav ui pinch "+strings.Join(args, " "), CommandResult{})
 	return c.OK("ui.pinch", fields).Write(c.Stdout)
 }
 
 func (c CLI) uiRotate(ctx context.Context, opts GlobalOptions, cfg Config, args []string) error {
+	if flagPresent(args, "--hold") {
+		return c.gestureOptionUnsupported("rotate", "--hold", "no driver can do it; drop the option")
+	}
 	if handled, err := c.tryNativeUI(ctx, opts, cfg, "rotate", args); handled {
 		return err
 	}
@@ -5259,6 +5258,9 @@ func (c CLI) uiRotate(ctx context.Context, opts GlobalOptions, cfg Config, args 
 	// coordinate frame does not change how far the fingers turn about it.
 	hid := c.hidPoint(ctx, cfg, int(x), int(y))
 	spec := drivers.RotateSpec{X: hid.X, Y: hid.Y, Degrees: degrees, DurationMs: durationMs}
+	if option := unknownOption(args, "--x", "--y", "--degrees", "--angle", "--duration"); option != "" {
+		return c.gestureOptionUnsupported("rotate", option, "drop it, or drop --prefer-driver so AXe runs the gesture")
+	}
 	if err := baguetteRotate(ctx, c.routerWithout("axe"), target, spec); err != nil {
 		return c.writeGestureError(err)
 	}
@@ -5275,6 +5277,9 @@ func (c CLI) uiRotate(ctx context.Context, opts GlobalOptions, cfg Config, args 
 }
 
 func (c CLI) uiTwoFingerPan(ctx context.Context, opts GlobalOptions, cfg Config, args []string) error {
+	if flagPresent(args, "--hold") {
+		return c.gestureOptionUnsupported("twoFingerPan", "--hold", "no driver can do it; drop the option")
+	}
 	if handled, err := c.tryNativeUI(ctx, opts, cfg, "twoFingerPan", args); handled {
 		return err
 	}
@@ -5307,12 +5312,13 @@ func (c CLI) uiTwoFingerPan(ctx context.Context, opts GlobalOptions, cfg Config,
 		return Fail("gesture_invalid", map[string]string{"error": "duration_invalid"}).Write(c.Stdout)
 	}
 	durationMs := int(duration / time.Millisecond)
-	hold := parseFlowDuration(params.Hold, 0)
-	holdMs := int(hold / time.Millisecond)
 	target := targetFromConfig(cfg)
 	hid := c.hidPoint(ctx, cfg, int(x), int(y))
 	hidPanX, hidPanY := hidVector(int(panX), int(panY), hid.Rotation)
-	spec := drivers.TwoFingerPanSpec{X: hid.X, Y: hid.Y, PanX: hidPanX, PanY: hidPanY, DurationMs: durationMs, HoldMs: holdMs}
+	spec := drivers.TwoFingerPanSpec{X: hid.X, Y: hid.Y, PanX: hidPanX, PanY: hidPanY, DurationMs: durationMs}
+	if option := unknownOption(args, "--x", "--y", "--pan-x", "--pan-y", "--duration"); option != "" {
+		return c.gestureOptionUnsupported("twoFingerPan", option, "drop it, or drop --prefer-driver so AXe runs the gesture")
+	}
 	if err := baguetteTwoFingerPan(ctx, c.routerWithout("axe"), target, spec); err != nil {
 		return c.writeGestureError(err)
 	}
@@ -5325,9 +5331,6 @@ func (c CLI) uiTwoFingerPan(ctx context.Context, opts GlobalOptions, cfg Config,
 		"driver":   "baguette",
 	}
 	addRotationFields(fields, hid)
-	if holdMs > 0 {
-		fields["hold"] = strconv.Itoa(holdMs) + "ms"
-	}
 	c.appendCurrentCommand("mav ui twoFingerPan "+strings.Join(args, " "), CommandResult{})
 	return c.OK("ui.twoFingerPan", fields).Write(c.Stdout)
 }
@@ -5351,6 +5354,29 @@ func (c CLI) uiActions(ctx context.Context, opts GlobalOptions, cfg Config, args
 	}
 	c.appendCurrentCommand("mav ui actions --file "+path, CommandResult{})
 	return c.OK("ui.actions", map[string]string{"driver": "baguette", "file": path}).Write(c.Stdout)
+}
+
+func (c CLI) gestureOptionUnsupported(gesture, option, next string) error {
+	return Fail("gesture_option_unsupported", map[string]string{"gesture": gesture, "option": option, "next": next}).Write(c.Stdout)
+}
+
+func flagPresent(args []string, name string) bool {
+	for _, arg := range args {
+		if arg == name || strings.HasPrefix(arg, name+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+func unknownOption(args []string, allowed ...string) string {
+	for _, arg := range args {
+		name, _, _ := strings.Cut(arg, "=")
+		if strings.HasPrefix(name, "--") && !slices.Contains(allowed, name) {
+			return name
+		}
+	}
+	return ""
 }
 
 func (c CLI) writeGestureError(err error) error {

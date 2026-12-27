@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"reflect"
 	"strconv"
@@ -147,6 +148,18 @@ func automationCLI(command string, args []string) (Automation, error) {
 		key := strings.TrimPrefix(arg, "--")
 		if key == "angle" && command == "rotate" {
 			key = "degrees"
+		}
+		if key == "distance" && (command == "pinch" || command == "rotate" || command == "twoFingerPan") {
+			if i+1 >= len(args) {
+				return req, fmt.Errorf("%s needs a value", arg)
+			}
+			i++
+			distance, e := strconv.ParseFloat(args[i], 64)
+			if e != nil || distance < 2 {
+				return req, fmt.Errorf("distance must be at least 2 points")
+			}
+			req.Options["Radius"] = int(math.Round(distance / 2))
+			continue
 		}
 		var val any
 		if bools[key] {
@@ -522,7 +535,7 @@ func (c CLI) tryNativeUI(ctx context.Context, opts GlobalOptions, cfg Config, co
 		if opts.PreferDriver != "" && opts.PreferDriver != "auto" && opts.PreferDriver != "axe" {
 			return true, c.automationFailure(contextUnsupported("the preferred driver does not support selected input"))
 		}
-		for _, flag := range []string{"--where", "--find", "--index", "--role", "--near-text", "--text-contains", "--verify", "--no-wait", "--pan-x", "--pan-y", "--hold", "--distance"} {
+		for _, flag := range []string{"--where", "--find", "--index", "--role", "--near-text", "--text-contains", "--verify", "--no-wait", "--hold"} {
 			if hasFlag(args, flag) {
 				return true, c.automationFailure(contextUnsupported("selected input requires a plain typed operation; this composition cannot preserve its binding"))
 			}
@@ -532,15 +545,6 @@ func (c CLI) tryNativeUI(ctx context.Context, opts GlobalOptions, cfg Config, co
 	if command == "dragPath" {
 		return false, nil
 	}
-	// AXe cannot express a compound drifting pinch. The legacy composition
-	// planner chooses Baguette before any input, retaining the richer operation.
-	if command == "pinch" && (hasFlag(args, "--pan-x") || hasFlag(args, "--pan-y") || hasFlag(args, "--hold") || hasFlag(args, "--rotate") || hasFlag(args, "--distance")) {
-		return false, nil
-	}
-	if (command == "rotate" || command == "twoFingerPan") && hasFlag(args, "--hold") {
-		return false, nil
-	}
-
 	if targetKind(cfg) == drivers.KindMac || (opts.PreferDriver != "" && opts.PreferDriver != "axe" && opts.PreferDriver != "auto") {
 		return false, nil
 	}
